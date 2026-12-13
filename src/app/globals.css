@@ -1,0 +1,54 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Source+Code+Pro:wght@400;600&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --ccargo-bg: #FAFAF9;
+    --ccargo-surface: #F5F5F4;
+    --ccargo-text-primary: #1C1917;
+    --ccargo-text-secondary: #57534E;
+    --ccargo-primary: #0F172A;
+    --ccargo-accent: #0D9488;
+  }
+
+  html,
+  body {
+    max-width: 100vw;
+    overflow-x: hidden;
+    width: 100%;
+  }
+
+  body {
+    background-color: var(--ccargo-bg);
+    color: var(--ccargo-text-primary);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+.glass-panel {
+  background: rgba(245, 245, 244, 0.85);
+  backdrop-filter: blur(8px);
+  border: 1px solid #E7E5E4;
+}
+
+.focus-ring {
+  outline: none;
+}
+
+.focus-ring:focus-visible {
+  box-shadow: 0 0 0 2px #FAFAF9, 0 0 0 4px #0F172A;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
