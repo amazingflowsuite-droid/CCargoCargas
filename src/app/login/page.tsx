@@ -14,6 +14,9 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const missingEnv =
+    !process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    !process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,6 +77,14 @@ export default function LoginPage() {
             </p>
           </div>
         </div>
+
+        {missingEnv && (
+          <div className="p-3 text-xs rounded-md bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A]">
+            Configure <strong>NEXT_PUBLIC_SUPABASE_URL</strong> e{" "}
+            <strong>NEXT_PUBLIC_SUPABASE_ANON_KEY</strong> nas Environment
+            Variables da Vercel e faça Redeploy.
+          </div>
+        )}
 
         {error && (
           <div className="flex items-center gap-2 p-3 text-sm rounded-md bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]">
