@@ -13,8 +13,8 @@ import {
   Plus,
   Trash2,
   ScanBarcode,
-  FileCheck,
   Sparkles,
+  ChevronDown,
 } from "lucide-react";
 
 interface ClientOption {
@@ -52,7 +52,9 @@ export function NewLoadForm({
   const [products, setProducts] = useState<ProductOption[]>(initialProducts);
   const [clientId, setClientId] = useState(clients[0]?.id ?? "");
   const [loadCode, setLoadCode] = useState("");
-  const [originName, setOriginName] = useState("");
+  const [originName, setOriginName] = useState(
+    clients[0] ? `Doca ${clients[0].name}` : ""
+  );
   const [destinationName, setDestinationName] = useState("CD CCargo");
   const [vehiclePlate, setVehiclePlate] = useState("");
   const [driverName, setDriverName] = useState("");
@@ -63,7 +65,7 @@ export function NewLoadForm({
   const [creatingSkus, setCreatingSkus] = useState(false);
 
   const [selectedProductId, setSelectedProductId] = useState("");
-  const [palletCode, setPalletCode] = useState("");
+  const [palletCode, setPalletCode] = useState("P-01");
   const [expectedQty, setExpectedQty] = useState(1);
 
   const [ocrLoading, setOcrLoading] = useState(false);
@@ -72,6 +74,14 @@ export function NewLoadForm({
   const [error, setError] = useState<string | null>(null);
 
   const clientProducts = products.filter((p) => p.client_id === clientId);
+
+  const handleClientChange = (newId: string) => {
+    setClientId(newId);
+    const c = clients.find((item) => item.id === newId);
+    if (c && (!originName || originName.startsWith("Doca "))) {
+      setOriginName(`Doca ${c.name}`);
+    }
+  };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -105,7 +115,7 @@ export function NewLoadForm({
       if (!res.ok) {
         setMessage(
           data.error ||
-            "Foto salva! Preencha os itens abaixo ou inicie uma Conferência Livre."
+            "Foto anexada à carga! Você pode iniciar a bipagem direto agora."
         );
         setOcrLoading(false);
         return;
@@ -147,14 +157,13 @@ export function NewLoadForm({
           setItems((prev) => [...prev, ...mapped]);
         }
         setUnmatchedOcr(pendingUnmatched);
-
-        if (mapped.length > 0 && pendingUnmatched.length === 0) {
-          setMessage(`${mapped.length} itens importados da foto com sucesso!`);
-        } else if (pendingUnmatched.length > 0) {
-          setMessage(
-            `${mapped.length} itens reconhecidos e ${pendingUnmatched.length} SKUs novos encontrados na folha.`
-          );
-        }
+        setMessage(
+          `${mapped.length} itens reconhecidos na foto${
+            pendingUnmatched.length > 0
+              ? ` e ${pendingUnmatched.length} SKUs inéditos.`
+              : "."
+          }`
+        );
       }
     } catch {
       setError("Falha ao enviar foto da Pallet List.");
@@ -206,9 +215,7 @@ export function NewLoadForm({
 
     setItems((prev) => [...prev, ...newlyMapped]);
     setUnmatchedOcr([]);
-    setMessage(
-      `${newlyMapped.length} itens novos cadastrados no catálogo e incluídos na carga!`
-    );
+    setMessage(`${newlyMapped.length} SKUs novos cadastrados e incluídos!`);
     setCreatingSkus(false);
   };
 
@@ -231,14 +238,14 @@ export function NewLoadForm({
     setExpectedQty(1);
   };
 
-  const handleSubmit = async (startScanningImmediately: boolean) => {
+  const handleSubmit = async () => {
     if (
       !clientId ||
       !loadCode.trim() ||
       !originName.trim() ||
       !destinationName.trim()
     ) {
-      setError("Preencha Cliente, Código da Carga, Origem e Destino.");
+      setError("Preencha Cliente, Número da Carga/DT, Origem e Destino.");
       return;
     }
 
@@ -259,7 +266,7 @@ export function NewLoadForm({
         expected_qty,
         source,
       })),
-      start_scanning_immediately: startScanningImmediately,
+      start_scanning_immediately: true,
     });
 
     if (res?.error) {
@@ -269,31 +276,29 @@ export function NewLoadForm({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {error && (
-        <div className="p-3 rounded-md bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA] text-sm">
+        <div className="p-3 rounded-md bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA] text-xs font-medium">
           {error}
         </div>
       )}
       {message && (
-        <div className="p-3 rounded-md bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A] text-sm">
+        <div className="p-3 rounded-md bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A] text-xs font-medium">
           {message}
         </div>
       )}
 
-      <section className="bg-white border border-ccargo-border-subtle rounded-lg p-5 shadow-subtle space-y-4">
-        <h2 className="text-sm font-semibold text-ccargo-primary">
-          1. Dados da Carga / Romaneio
-        </h2>
+      {/* PASSO RÁPIDO PRINCIPAL: DADOS DO CAMINHÃO -> JÁ ABRE BIPANDO (US-15) */}
+      <section className="bg-white border border-[#E7E5E4] rounded-lg p-5 sm:p-6 shadow-subtle space-y-4">
         <div className="grid sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-medium text-ccargo-text-secondary mb-1">
+            <label className="block text-xs font-semibold uppercase tracking-wider text-[#57534E] mb-1.5">
               Cliente Embarcador
             </label>
             <select
               value={clientId}
-              onChange={(e) => setClientId(e.target.value)}
-              className="w-full px-3 py-2 border border-ccargo-border-medium rounded-md text-sm bg-white focus-ring"
+              onChange={(e) => handleClientChange(e.target.value)}
+              className="w-full px-3 py-2.5 border border-[#D6D3D1] rounded-md text-sm bg-[#FAFAF9] focus:bg-white focus-ring"
             >
               {clients.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -303,235 +308,221 @@ export function NewLoadForm({
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-ccargo-text-secondary mb-1">
-              Número da Carga / DT
+            <label className="block text-xs font-semibold uppercase tracking-wider text-[#57534E] mb-1.5">
+              Nº da Carga / Romaneio / DT
             </label>
             <input
               value={loadCode}
               onChange={(e) => setLoadCode(e.target.value)}
-              placeholder="Ex: CC7715422"
-              className="w-full px-3 py-2 border border-ccargo-border-medium rounded-md text-sm font-mono focus-ring"
+              placeholder="Ex: CC7715422 ou 5012180"
+              className="w-full px-3 py-2.5 border border-[#D6D3D1] rounded-md text-sm font-mono bg-[#FAFAF9] focus:bg-white focus-ring"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-ccargo-text-secondary mb-1">
-              Origem (Doca / Cliente)
+            <label className="block text-xs font-semibold uppercase tracking-wider text-[#57534E] mb-1.5">
+              Local de Coleta (Origem)
             </label>
             <input
               value={originName}
               onChange={(e) => setOriginName(e.target.value)}
-              placeholder="Ex: Fábrica STHL"
-              className="w-full px-3 py-2 border border-ccargo-border-medium rounded-md text-sm focus-ring"
+              placeholder="Ex: Doca Dr. Oetker"
+              className="w-full px-3 py-2.5 border border-[#D6D3D1] rounded-md text-sm bg-[#FAFAF9] focus:bg-white focus-ring"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-ccargo-text-secondary mb-1">
-              Destino (Depósito / Filial)
+            <label className="block text-xs font-semibold uppercase tracking-wider text-[#57534E] mb-1.5">
+              Destino da Carga
             </label>
             <input
               value={destinationName}
               onChange={(e) => setDestinationName(e.target.value)}
-              className="w-full px-3 py-2 border border-ccargo-border-medium rounded-md text-sm focus-ring"
+              className="w-full px-3 py-2.5 border border-[#D6D3D1] rounded-md text-sm bg-[#FAFAF9] focus:bg-white focus-ring"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-ccargo-text-secondary mb-1">
-              Placa do Veículo (opcional)
+            <label className="block text-xs font-semibold uppercase tracking-wider text-[#57534E] mb-1.5">
+              Placa do Veículo (Opcional)
             </label>
             <input
               value={vehiclePlate}
               onChange={(e) => setVehiclePlate(e.target.value)}
               placeholder="ABC-1D23"
-              className="w-full px-3 py-2 border border-ccargo-border-medium rounded-md text-sm font-mono uppercase focus-ring"
+              className="w-full px-3 py-2.5 border border-[#D6D3D1] rounded-md text-sm font-mono uppercase bg-[#FAFAF9] focus:bg-white focus-ring"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-ccargo-text-secondary mb-1">
-              Motorista (opcional)
+            <label className="block text-xs font-semibold uppercase tracking-wider text-[#57534E] mb-1.5">
+              Motorista (Opcional)
             </label>
             <input
               value={driverName}
               onChange={(e) => setDriverName(e.target.value)}
               placeholder="Nome do motorista"
-              className="w-full px-3 py-2 border border-ccargo-border-medium rounded-md text-sm focus-ring"
+              className="w-full px-3 py-2.5 border border-[#D6D3D1] rounded-md text-sm bg-[#FAFAF9] focus:bg-white focus-ring"
             />
           </div>
+        </div>
+
+        <div className="pt-2">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={handleSubmit}
+            className="w-full py-3.5 px-6 bg-[#0D9488] hover:bg-[#0F766E] text-white font-semibold text-sm sm:text-base rounded-md shadow-accent-glow transition-colors flex items-center justify-center gap-2.5 disabled:opacity-60"
+          >
+            {submitting ? (
+              <Loader2 className="w-5 h-5 animate-spin" />
+            ) : (
+              <ScanBarcode className="w-5 h-5" />
+            )}
+            Iniciar Bipagem dos Paletes e Caixas Agora
+          </button>
+          <p className="text-[11px] text-center text-[#78716C] mt-2">
+            Não precisa digitar produtos antes: bipe tudo o que entrar no caminhão e confira o relatório com o papel no final.
+          </p>
         </div>
       </section>
 
-      <section className="bg-white border border-ccargo-border-subtle rounded-lg p-5 shadow-subtle space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-ccargo-primary">
-              2. Itens Previstos (Opcional — ou faça Conferência Livre)
-            </h2>
-            <p className="text-xs text-ccargo-text-secondary">
-              Fotografe a Pallet List que veio com o caminhão ou adicione manualmente.
-            </p>
-          </div>
-          <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-ccargo-surface hover:bg-ccargo-surface-raised border border-ccargo-border-medium rounded-md text-xs font-semibold cursor-pointer">
-            {ocrLoading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Camera className="w-4 h-4 text-ccargo-accent" />
-            )}
-            <span>{ocrLoading ? "Lendo folha..." : "Foto da Pallet List"}</span>
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={handlePhotoUpload}
-              className="hidden"
-            />
-          </label>
-        </div>
+      {/* ATALHO OPCIONAL RECOLHIDO: FOTO DA PALLET LIST OU PRÉ-LISTA */}
+      <details className="bg-white border border-[#E7E5E4] rounded-lg p-4 shadow-subtle group">
+        <summary className="list-none cursor-pointer flex items-center justify-between text-xs font-semibold text-[#57534E]">
+          <span>
+            Opcional: Já tenho a folha antes de carregar (Anexar foto OCR ou pré-cadastrar itens)
+          </span>
+          <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" />
+        </summary>
 
-        {/* Unmatched OCR SKUs One-Click Registration (US-05 Scenario 2) */}
-        {unmatchedOcr.length > 0 && (
-          <div className="p-4 rounded-md bg-[#FEF3C7] border border-[#FDE68A] space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-[#92400E]">
-                SKUs encontrados na foto que ainda não existem no catálogo ({unmatchedOcr.length}):
-              </p>
+        <div className="pt-4 mt-4 border-t border-[#E7E5E4] space-y-4">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs text-[#57534E]">
+              Fotografe a Pallet List para pré-carregar os itens esperados:
+            </span>
+            <label className="inline-flex items-center gap-2 px-3 py-2 bg-[#F5F5F4] hover:bg-[#EFEDEB] border border-[#D6D3D1] rounded-md text-xs font-semibold cursor-pointer">
+              {ocrLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Camera className="w-4 h-4 text-[#0D9488]" />
+              )}
+              <span>{ocrLoading ? "Lendo folha..." : "Foto da Pallet List"}</span>
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handlePhotoUpload}
+                className="hidden"
+              />
+            </label>
+          </div>
+
+          {unmatchedOcr.length > 0 && (
+            <div className="p-3.5 rounded-md bg-[#FEF3C7] border border-[#FDE68A] space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <p className="text-xs font-semibold text-[#92400E]">
+                  SKUs inéditos na foto ({unmatchedOcr.length}):
+                </p>
+                <button
+                  type="button"
+                  disabled={creatingSkus}
+                  onClick={handleQuickRegisterUnmatched}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0F172A] text-white text-xs font-semibold rounded-md"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#0D9488]" />
+                  Cadastrar e incluir em 1 clique
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="grid sm:grid-cols-12 gap-2 items-end">
+            <div className="sm:col-span-5">
+              <label className="block text-xs font-medium text-[#57534E] mb-1">
+                Produto
+              </label>
+              <select
+                value={selectedProductId}
+                onChange={(e) => setSelectedProductId(e.target.value)}
+                className="w-full px-3 py-2 border border-[#D6D3D1] rounded-md text-sm bg-white"
+              >
+                <option value="">Selecione...</option>
+                {clientProducts.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.client_sku} — {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-3">
+              <label className="block text-xs font-medium text-[#57534E] mb-1">
+                Palete
+              </label>
+              <input
+                value={palletCode}
+                onChange={(e) => setPalletCode(e.target.value)}
+                placeholder="P-01"
+                className="w-full px-3 py-2 border border-[#D6D3D1] rounded-md text-sm font-mono"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-[#57534E] mb-1">
+                Qtde
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={expectedQty}
+                onChange={(e) => setExpectedQty(Number(e.target.value))}
+                className="w-full px-3 py-2 border border-[#D6D3D1] rounded-md text-sm font-mono"
+              />
+            </div>
+            <div className="sm:col-span-2">
               <button
                 type="button"
-                disabled={creatingSkus}
-                onClick={handleQuickRegisterUnmatched}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-ccargo-primary text-white text-xs font-semibold rounded-md disabled:opacity-60"
+                onClick={addManualItem}
+                className="w-full inline-flex items-center justify-center gap-1 py-2 px-3 bg-[#0F172A] text-white text-sm font-semibold rounded-md"
               >
-                {creatingSkus ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
-                )}
-                Cadastrar e incluir todos em 1 clique
+                <Plus className="w-4 h-4" />
+                Incluir
               </button>
             </div>
-            <ul className="text-xs text-[#92400E] font-mono space-y-1">
-              {unmatchedOcr.map((u, idx) => (
-                <li key={`${u.client_sku}-${idx}`}>
-                  • [{u.client_sku}] {u.description} — {u.expected_qty} cx
-                  {u.pallet_code ? ` (Palete ${u.pallet_code})` : ""}
-                </li>
-              ))}
-            </ul>
           </div>
-        )}
 
-        <div className="grid sm:grid-cols-12 gap-2 items-end">
-          <div className="sm:col-span-5">
-            <label className="block text-xs font-medium text-ccargo-text-secondary mb-1">
-              Produto
-            </label>
-            <select
-              value={selectedProductId}
-              onChange={(e) => setSelectedProductId(e.target.value)}
-              className="w-full px-3 py-2 border border-ccargo-border-medium rounded-md text-sm bg-white"
-            >
-              <option value="">Selecione...</option>
-              {clientProducts.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.client_sku} — {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="sm:col-span-3">
-            <label className="block text-xs font-medium text-ccargo-text-secondary mb-1">
-              Palete (se organizado)
-            </label>
-            <input
-              value={palletCode}
-              onChange={(e) => setPalletCode(e.target.value)}
-              placeholder="Ex: P-01 ou Y601..."
-              className="w-full px-3 py-2 border border-ccargo-border-medium rounded-md text-sm font-mono"
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-medium text-ccargo-text-secondary mb-1">
-              Qtde Caixas
-            </label>
-            <input
-              type="number"
-              min={1}
-              value={expectedQty}
-              onChange={(e) => setExpectedQty(Number(e.target.value))}
-              className="w-full px-3 py-2 border border-ccargo-border-medium rounded-md text-sm font-mono"
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <button
-              type="button"
-              onClick={addManualItem}
-              className="w-full inline-flex items-center justify-center gap-1 py-2 px-3 bg-ccargo-primary text-white text-sm font-semibold rounded-md"
-            >
-              <Plus className="w-4 h-4" />
-              Incluir
-            </button>
-          </div>
-        </div>
-
-        {items.length > 0 && (
-          <div className="divide-y divide-ccargo-border-subtle border border-ccargo-border-subtle rounded-md">
-            {items.map((item) => (
-              <div
-                key={item.tempId}
-                className="flex items-center justify-between px-3 py-2 text-sm"
-              >
-                <div>
-                  <span className="font-medium">{item.label}</span>
-                  {item.pallet_code && (
-                    <span className="ml-2 px-1.5 py-0.5 text-xs font-mono bg-ccargo-surface rounded-sm">
-                      Palete: {item.pallet_code}
+          {items.length > 0 && (
+            <div className="divide-y divide-[#E7E5E4] border border-[#E7E5E4] rounded-md">
+              {items.map((item) => (
+                <div
+                  key={item.tempId}
+                  className="flex items-center justify-between px-3 py-2 text-xs sm:text-sm"
+                >
+                  <div>
+                    <span className="font-medium">{item.label}</span>
+                    {item.pallet_code && (
+                      <span className="ml-2 px-1.5 py-0.5 text-xs font-mono bg-[#F5F5F4] rounded-sm">
+                        Palete {item.pallet_code}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono font-semibold">
+                      {item.expected_qty} cx
                     </span>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setItems((prev) =>
+                          prev.filter((i) => i.tempId !== item.tempId)
+                        )
+                      }
+                      className="text-[#DC2626]"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-3">
-                  <span className="font-mono font-semibold">
-                    {item.expected_qty} cx
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setItems((prev) =>
-                        prev.filter((i) => i.tempId !== item.tempId)
-                      )
-                    }
-                    className="text-ccargo-status-critical hover:opacity-80"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <div className="flex flex-col sm:flex-row gap-3 justify-end">
-        <button
-          type="button"
-          disabled={submitting}
-          onClick={() => handleSubmit(false)}
-          className="inline-flex items-center justify-center gap-2 px-5 py-3 border border-ccargo-border-medium bg-white hover:bg-ccargo-surface text-ccargo-text-primary font-semibold text-sm rounded-md"
-        >
-          <FileCheck className="w-4 h-4" />
-          Salvar Rascunho
-        </button>
-        <button
-          type="button"
-          disabled={submitting}
-          onClick={() => handleSubmit(true)}
-          className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-ccargo-accent hover:bg-ccargo-accent-hover text-white font-semibold text-sm rounded-md shadow-accent-glow"
-        >
-          {submitting ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
-            <ScanBarcode className="w-4 h-4" />
+              ))}
+            </div>
           )}
-          Iniciar Bipagem na Origem
-        </button>
-      </div>
+        </div>
+      </details>
     </div>
   );
 }

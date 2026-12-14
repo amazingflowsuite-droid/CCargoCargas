@@ -13,7 +13,7 @@ export type LoadStatus =
   | "divergent";
 
 export type ScanStage = "origin" | "destination";
-export type ScanMode = "box" | "pallet_bulk";
+export type ScanMode = "box" | "pallet_bulk" | "visual_ok";
 export type ScanStatus = "matched" | "unexpected" | "unknown_barcode" | "reverted";
 export type BarcodeType = "dun14" | "ean13" | "internal" | "other";
 export type DivergenceType = "missing" | "excess" | "unexpected_item";

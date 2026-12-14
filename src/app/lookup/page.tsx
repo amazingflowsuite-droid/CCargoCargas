@@ -21,29 +21,25 @@ export default async function LookupPage() {
     .order("name");
 
   return (
-    <div className="min-h-screen bg-ccargo-bg">
-      <header className="bg-ccargo-primary text-white px-4 sm:px-6 py-4">
-        <div className="max-w-3xl mx-auto flex items-center gap-3">
-          <Link
-            href="/dashboard"
-            className="p-2 rounded-md bg-slate-800 hover:bg-slate-700"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </Link>
-          <div>
-            <h1 className="font-serif text-lg font-bold">
-              Consulta & Separação Rápida
-            </h1>
-            <p className="text-xs text-slate-300">
-              Identifique caixas de cargas misturadas e veja para qual destino separar.
-            </p>
-          </div>
+    <div className="max-w-3xl mx-auto space-y-6">
+      <div className="flex items-center gap-3 border-b border-[#E7E5E4] pb-4">
+        <Link
+          href="/dashboard"
+          className="p-2 rounded-md bg-white border border-[#D6D3D1] hover:bg-[#F5F5F4] text-[#1C1917]"
+        >
+          <ArrowLeft className="w-4 h-4" />
+        </Link>
+        <div>
+          <h1 className="font-serif text-xl font-bold text-[#1C1917]">
+            Procurar Caixa Solta & Separar Destino
+          </h1>
+          <p className="text-xs text-[#57534E]">
+            Bipe uma caixa ou informe o SKU para saber imediatamente qual produto é, em qual palete está e para qual carga/destino separar.
+          </p>
         </div>
-      </header>
+      </div>
 
-      <main className="max-w-3xl mx-auto p-4 sm:p-6">
-        <LookupClient clients={clients ?? []} />
-      </main>
+      <LookupClient clients={clients ?? []} />
     </div>
   );
 }

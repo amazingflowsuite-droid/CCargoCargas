@@ -21,6 +21,7 @@
 # misc
 .DS_Store
 *.pem
+*.p7s
 
 # debug
 npm-debug.log*
@@ -41,6 +42,7 @@ next-env.d.ts
 
 # local reference folder
 /design_system_example
+/CCargoClientes
 supabase/.temp/
 
 

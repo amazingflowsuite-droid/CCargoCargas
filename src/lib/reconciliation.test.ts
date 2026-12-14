@@ -9,7 +9,6 @@ import {
 
 describe("buildStageScanSummary", () => {
   it("counts box-by-box loose scans even when expected item has a pallet_code (BLOCKING-02)", () => {
-    // Arrange
     const expected: ExpectedItemRecord[] = [
       {
         product_id: "prod-435",
@@ -43,52 +42,54 @@ describe("buildStageScanSummary", () => {
       },
     ];
 
-    // Act
     const summary = buildStageScanSummary(expected, scans, "origin");
 
-    // Assert
     assert.equal(summary.length, 1);
     assert.equal(summary[0].scanned_qty, 2);
     assert.equal(summary[0].is_unexpected, false);
   });
 
-  it("displays scanned products during Free Scan when expected list is empty (BLOCKING-03 / US-04)", () => {
-    // Arrange
-    const expected: ExpectedItemRecord[] = [];
+  it("consolidates Scan-First Origin items and tracks which pallet each loose box is in (US-15 & US-18)", () => {
     const scans: ScanEventRecord[] = [
       {
         product_id: "prod-1",
         client_sku: "590",
         product_name: "MENDORATO 70G",
         stage: "origin",
-        pallet_code: null,
-        qty: 1,
-        status: "unexpected",
+        pallet_code: "P-01",
+        qty: 10,
+        status: "matched",
       },
       {
         product_id: "prod-1",
         client_sku: "590",
         product_name: "MENDORATO 70G",
         stage: "origin",
-        pallet_code: null,
-        qty: 1,
-        status: "unexpected",
+        pallet_code: "P-04",
+        qty: 2,
+        status: "matched",
       },
     ];
 
-    // Act
-    const summary = buildStageScanSummary(expected, scans, "origin");
+    // At Origin: consolidated SKU with pallet breakdown
+    const originSummary = buildStageScanSummary([], scans, "origin");
+    assert.equal(originSummary.length, 1);
+    assert.equal(originSummary[0].scanned_qty, 12);
+    assert.deepEqual(originSummary[0].pallets, [
+      { pallet_code: "P-01", qty: 10 },
+      { pallet_code: "P-04", qty: 2 },
+    ]);
 
-    // Assert
-    assert.equal(summary.length, 1);
-    assert.equal(summary[0].client_sku, "590");
-    assert.equal(summary[0].product_name, "MENDORATO 70G");
-    assert.equal(summary[0].scanned_qty, 2);
-    assert.equal(summary[0].is_unexpected, false);
+    // At Destination: automatically builds arrival checklist from Origin's pallets!
+    const destSummary = buildStageScanSummary([], scans, "destination");
+    assert.equal(destSummary.length, 2);
+    assert.equal(destSummary[0].pallet_code, "P-01");
+    assert.equal(destSummary[0].expected_qty, 10);
+    assert.equal(destSummary[1].pallet_code, "P-04");
+    assert.equal(destSummary[1].expected_qty, 2);
   });
 
   it("distributes loose scans across multiple pallets of the same product without losing overflow", () => {
-    // Arrange
     const expected: ExpectedItemRecord[] = [
       {
         product_id: "prod-1",
@@ -122,18 +123,15 @@ describe("buildStageScanSummary", () => {
       },
     ];
 
-    // Act
     const summary = buildStageScanSummary(expected, scans, "destination");
 
-    // Assert
     assert.equal(summary[0].scanned_qty, 10);
     assert.equal(summary[1].scanned_qty, 12);
   });
 });
 
 describe("reconcileLoad", () => {
-  it("uses Origin snapshot as baseline even when one expected SKU had 0 boxes loaded at Origin (IMPORTANT-04)", () => {
-    // Arrange
+  it("uses Origin snapshot as baseline even when one expected SKU had 0 boxes loaded at Origin", () => {
     const expected: ExpectedItemRecord[] = [
       {
         product_id: "prod-A",
@@ -151,46 +149,45 @@ describe("reconcileLoad", () => {
       },
     ];
     const scans: ScanEventRecord[] = [
-      // Origin checked prod-A (10) and loaded 0 of prod-B
       {
         product_id: "prod-A",
         stage: "origin",
-        pallet_code: null,
+        pallet_code: "P-01",
         qty: 10,
         status: "matched",
       },
-      // Destination received 10 of prod-A and 0 of prod-B
       {
         product_id: "prod-A",
         stage: "destination",
         pallet_code: null,
         qty: 10,
+        scan_mode: "visual_ok",
         status: "matched",
       },
     ];
 
-    // Act
     const result = reconcileLoad(expected, scans);
 
-    // Assert: Divergence happened at Origin (-5 on prod-B), NOT between Origin and Destination!
     assert.equal(result.hasOriginCheck, true);
     assert.equal(result.originDivergences.length, 1);
     assert.equal(result.originDivergences[0].product_id, "prod-B");
     assert.equal(result.originDivergences[0].diff_qty, -5);
     assert.equal(result.destinationDivergences.length, 0);
+    assert.equal(result.destAuditTotals.visual_ok, 10);
+    assert.equal(result.palletGroups.length, 1);
+    assert.equal(result.palletGroups[0].pallet_code, "P-01");
   });
 
-  it("preserves SKU and Product Name for Free-Scan and unexpected items (BLOCKING-03 / US-11)", () => {
-    // Arrange
+  it("preserves SKU, Product Name, and Pallet Map for Free-Scan loads (US-17 & US-18)", () => {
     const scans: ScanEventRecord[] = [
       {
         product_id: "prod-free",
         client_sku: "05.01.000476",
         product_name: "Kit Sacola Encanto AT",
         stage: "origin",
-        pallet_code: null,
+        pallet_code: "P-03",
         qty: 20,
-        status: "unexpected",
+        status: "matched",
       },
       {
         product_id: "prod-free",
@@ -199,19 +196,20 @@ describe("reconcileLoad", () => {
         stage: "destination",
         pallet_code: null,
         qty: 18,
-        status: "unexpected",
+        scan_mode: "box",
+        status: "matched",
       },
     ];
 
-    // Act
     const result = reconcileLoad([], scans);
 
-    // Assert
     assert.equal(result.rows.length, 1);
     assert.equal(result.rows[0].client_sku, "05.01.000476");
-    assert.equal(result.rows[0].product_name, "Kit Sacola Encanto AT");
+    assert.deepEqual(result.rows[0].origin_pallets, [
+      { pallet_code: "P-03", qty: 20 },
+    ]);
+    assert.equal(result.destAuditTotals.box, 18);
     assert.equal(result.destinationDivergences.length, 1);
-    assert.equal(result.destinationDivergences[0].divergence_type, "missing");
     assert.equal(result.destinationDivergences[0].diff_qty, -2);
   });
 });

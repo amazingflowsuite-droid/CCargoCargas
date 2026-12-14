@@ -11,6 +11,7 @@ export interface SeparationLoadCandidate {
   baseline_qty: number;
   dest_scanned_qty: number;
   remaining_qty: number;
+  pallets: Array<{ pallet_code: string; qty: number }>;
 }
 
 export interface SeparationProductMatch {
@@ -61,7 +62,6 @@ export async function lookupBoxForSeparationAction(
     const client = Array.isArray(row.clients) ? row.clients[0] : row.clients;
     if (!prod) continue;
 
-    // Fetch active loads for this client
     const { data: activeLoads } = await supabase
       .from("loads")
       .select("id, load_code, origin_name, destination_name, status")
@@ -77,31 +77,57 @@ export async function lookupBoxForSeparationAction(
       const [{ data: expRows }, { data: scanRows }] = await Promise.all([
         supabase
           .from("load_expected_items")
-          .select("load_id, expected_qty")
+          .select("load_id, pallet_code, expected_qty")
           .in("load_id", loadIds)
           .eq("product_id", prod.id),
         supabase
           .from("scan_events")
-          .select("load_id, product_id, stage, qty")
+          .select("load_id, product_id, stage, pallet_code, qty")
           .in("load_id", loadIds)
           .neq("status", "reverted"),
       ]);
 
       for (const load of activeLoads) {
-        const expQty = (expRows ?? [])
-          .filter((e) => e.load_id === load.id)
-          .reduce((acc, e) => acc + e.expected_qty, 0);
+        const loadExp = (expRows ?? []).filter((e) => e.load_id === load.id);
+        const expQty = loadExp.reduce((acc, e) => acc + e.expected_qty, 0);
 
         const loadScans = (scanRows ?? []).filter((s) => s.load_id === load.id);
         const hasOriginCheck = loadScans.some((s) => s.stage === "origin");
 
-        const origQty = loadScans
-          .filter((s) => s.stage === "origin" && s.product_id === prod.id)
-          .reduce((acc, s) => acc + s.qty, 0);
+        const prodOriginScans = loadScans.filter(
+          (s) => s.stage === "origin" && s.product_id === prod.id
+        );
+        const origQty = prodOriginScans.reduce((acc, s) => acc + s.qty, 0);
 
         const destQty = loadScans
           .filter((s) => s.stage === "destination" && s.product_id === prod.id)
           .reduce((acc, s) => acc + s.qty, 0);
+
+        // Compute pallet location map (US-18)
+        const palletMap = new Map<string, number>();
+        if (hasOriginCheck) {
+          for (const s of prodOriginScans) {
+            if (s.pallet_code) {
+              palletMap.set(
+                s.pallet_code,
+                (palletMap.get(s.pallet_code) ?? 0) + s.qty
+              );
+            }
+          }
+        } else {
+          for (const e of loadExp) {
+            if (e.pallet_code) {
+              palletMap.set(
+                e.pallet_code,
+                (palletMap.get(e.pallet_code) ?? 0) + e.expected_qty
+              );
+            }
+          }
+        }
+
+        const pallets = Array.from(palletMap.entries()).map(
+          ([pallet_code, qty]) => ({ pallet_code, qty })
+        );
 
         const baseline = hasOriginCheck ? origQty : expQty;
         if (baseline > 0 || destQty > 0) {
@@ -114,6 +140,7 @@ export async function lookupBoxForSeparationAction(
             baseline_qty: baseline,
             dest_scanned_qty: destQty,
             remaining_qty: Math.max(0, baseline - destQty),
+            pallets,
           });
         }
       }

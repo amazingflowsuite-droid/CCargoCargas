@@ -6,8 +6,8 @@ import {
   type ExpectedItemRecord,
   type ScanEventRecord,
 } from "@/lib/reconciliation";
-import type { ScanStage } from "@/lib/types";
-import { ArrowLeft } from "lucide-react";
+import type { ScanMode, ScanStage } from "@/lib/types";
+import { ArrowLeft, FileSpreadsheet } from "lucide-react";
 import { ScannerClient } from "./ScannerClient";
 
 export default async function LoadScanPage({
@@ -30,16 +30,23 @@ export default async function LoadScanPage({
     redirect("/login");
   }
 
-  const { data: load } = await supabase
-    .from("loads")
-    .select("id, client_id, load_code, destination_name")
-    .eq("id", id)
-    .single();
+  const [{ data: profile }, { data: load }] = await Promise.all([
+    supabase.from("profiles").select("full_name").eq("id", user.id).single(),
+    supabase
+      .from("loads")
+      .select(
+        "id, client_id, load_code, origin_name, destination_name, clients(code, name)"
+      )
+      .eq("id", id)
+      .single(),
+  ]);
 
   if (!load) {
     notFound();
   }
 
+  // Important: fetch ALL non-reverted scan_events for this load so Destination
+  // automatically inherits Origin's scanned items & pallet locations!
   const [{ data: expected }, { data: scans }, { data: clientProducts }] =
     await Promise.all([
       supabase
@@ -48,10 +55,12 @@ export default async function LoadScanPage({
         .eq("load_id", id),
       supabase
         .from("scan_events")
-        .select("product_id, stage, pallet_code, qty, status, products(client_sku, name)")
+        .select(
+          "product_id, stage, pallet_code, qty, scan_mode, status, products(client_sku, name)"
+        )
         .eq("load_id", id)
-        .eq("stage", stage)
-        .neq("status", "reverted"),
+        .neq("status", "reverted")
+        .order("scanned_at", { ascending: true }),
       supabase
         .from("products")
         .select("id, client_sku, name")
@@ -79,51 +88,85 @@ export default async function LoadScanPage({
       stage: s.stage as ScanStage,
       pallet_code: s.pallet_code,
       qty: s.qty,
+      scan_mode: (s.scan_mode as ScanMode) ?? "box",
       status: s.status,
     };
   });
 
   const items = buildStageScanSummary(expectedRecords, scanRecords, stage);
 
-  return (
-    <div className="min-h-screen bg-ccargo-bg">
-      <header className="bg-ccargo-primary text-white px-4 py-3 sticky top-0 z-10">
-        <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <Link
-              href={`/loads/${load.id}`}
-              className="p-2 rounded-md bg-slate-800 hover:bg-slate-700"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-            <div>
-              <h1 className="font-mono text-base font-bold">{load.load_code}</h1>
-              <p className="text-xs text-slate-300">
-                {stage === "origin"
-                  ? "Conferência na Origem"
-                  : "Conferência na Descarga"}
-              </p>
-            </div>
-          </div>
-          <Link
-            href={`/loads/${load.id}`}
-            className="px-3 py-1.5 text-xs font-semibold bg-ccargo-accent rounded-md"
-          >
-            Resumo
-          </Link>
-        </div>
-      </header>
+  // Extract existing origin pallets in chronological order so Origin operator
+  // resumes on the latest pallet (or starts on P-01)
+  const existingPallets = Array.from(
+    new Set(
+      scanRecords
+        .filter((s) => s.stage === "origin" && Boolean(s.pallet_code))
+        .map((s) => s.pallet_code!)
+    )
+  );
 
-      <main className="max-w-2xl mx-auto p-4">
-        <ScannerClient
-          loadId={load.id}
-          clientId={load.client_id}
-          destinationName={load.destination_name}
-          stage={stage}
-          items={items}
-          catalogProducts={clientProducts ?? []}
-        />
-      </main>
+  const clientInfo = Array.isArray(load.clients) ? load.clients[0] : load.clients;
+
+  return (
+    <div className="max-w-3xl mx-auto space-y-5">
+      <div className="flex items-center justify-between gap-3 border-b border-[#E7E5E4] pb-3 flex-wrap">
+        <div className="flex items-center gap-3">
+          <Link
+            href="/dashboard"
+            className="p-2 rounded-md bg-white border border-[#D6D3D1] hover:bg-[#F5F5F4] text-[#1C1917]"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </Link>
+          <div>
+            <div className="flex items-center gap-2">
+              <span
+                className={`px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-sm border ${
+                  stage === "origin"
+                    ? "bg-[#F0FDFA] text-[#0D9488] border-[#99F6E4]"
+                    : "bg-[#F0F9FF] text-[#0369A1] border-[#BAE6FD]"
+                }`}
+              >
+                {stage === "origin"
+                  ? "Etapa 1 • Coleta na Origem"
+                  : "Etapa 2 • Conferência no Destino"}
+              </span>
+              {clientInfo?.code && (
+                <span className="font-mono text-xs font-bold text-[#57534E]">
+                  {clientInfo.code}
+                </span>
+              )}
+            </div>
+            <h1 className="font-mono text-lg font-bold text-[#1C1917] mt-0.5">
+              Carga {load.load_code}
+            </h1>
+          </div>
+        </div>
+
+        <Link
+          href={
+            stage === "origin"
+              ? `/loads/${load.id}?conferencia=papel`
+              : `/loads/${load.id}`
+          }
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F172A] hover:bg-[#1E293B] text-white rounded-md shadow-sm"
+        >
+          <FileSpreadsheet className="w-4 h-4 text-[#0D9488]" />
+          {stage === "origin"
+            ? "Concluir & Conferir c/ Papel"
+            : "Ver Relatório da Carga"}
+        </Link>
+      </div>
+
+      <ScannerClient
+        loadId={load.id}
+        clientId={load.client_id}
+        destinationName={load.destination_name}
+        operatorName={profile?.full_name ?? user.email ?? "Operador"}
+        stage={stage}
+        items={items}
+        existingPallets={existingPallets}
+        catalogProducts={clientProducts ?? []}
+      />
     </div>
   );
 }

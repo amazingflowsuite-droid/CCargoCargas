@@ -1,9 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   recordBarcodeScanAction,
+  recordOriginBatchAction,
   confirmBulkPalletAction,
+  approveDestinationItemVisuallyAction,
+  approveEntireLoadVisuallyAction,
   revertScanEventAction,
   linkUnknownBarcodeAndCountAction,
 } from "./actions";
@@ -20,6 +24,13 @@ import {
   Camera,
   Link2,
   Radio,
+  Plus,
+  Search,
+  Eye,
+  ShieldCheck,
+  FileSpreadsheet,
+  MapPin,
+  Loader2,
 } from "lucide-react";
 
 interface CatalogProductOption {
@@ -32,8 +43,18 @@ interface LastFeedback {
   status: "matched" | "unexpected" | "unknown_barcode";
   eventId: string | null;
   rawBarcode: string;
+  palletCode: string | null;
   productName: string | null;
   sku: string | null;
+}
+
+function nextPalletCode(existing: string[], current: string): string {
+  const all = new Set([...existing, current]);
+  let index = all.size + 1;
+  while (all.has(`P-${String(index).padStart(2, "0")}`)) {
+    index++;
+  }
+  return `P-${String(index).padStart(2, "0")}`;
 }
 
 function playBeep(type: "ok" | "warn" | "error") {
@@ -77,18 +98,42 @@ export function ScannerClient({
   loadId,
   clientId,
   destinationName,
+  operatorName,
   stage,
   items,
+  existingPallets,
   catalogProducts,
 }: {
   loadId: string;
   clientId: string;
   destinationName: string;
+  operatorName: string;
   stage: ScanStage;
   items: StageScanSummaryItem[];
+  existingPallets: string[];
   catalogProducts: CatalogProductOption[];
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [activePallet, setActivePallet] = useState<string>(
+    existingPallets[existingPallets.length - 1] ?? "P-01"
+  );
+  const [knownPallets, setKnownPallets] = useState<string[]>(
+    existingPallets.length > 0 ? existingPallets : ["P-01"]
+  );
+  const [editingPallet, setEditingPallet] = useState(false);
+  const [customPalletDraft, setCustomPalletDraft] = useState("");
+
+  // Origin batch quantity helper
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchProductId, setBatchProductId] = useState("");
+  const [batchQty, setBatchQty] = useState(10);
+
+  // Destination Visual OK All Security Lock Modal (US-16)
+  const [confirmVisualModalOpen, setConfirmVisualModalOpen] = useState(false);
+
+  // Search filter for finding loose boxes / pallets (US-18)
+  const [searchFilter, setSearchFilter] = useState("");
+
   const [barcodeInput, setBarcodeInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [isInputFocused, setIsInputFocused] = useState(true);
@@ -99,6 +144,28 @@ export function ScannerClient({
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
+
+  const handleAddNextPallet = () => {
+    const nextCode = nextPalletCode(knownPallets, activePallet);
+    setKnownPallets((prev) =>
+      prev.includes(nextCode) ? prev : [...prev, nextCode]
+    );
+    setActivePallet(nextCode);
+    inputRef.current?.focus();
+  };
+
+  const handleSaveCustomPallet = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = customPalletDraft.trim().toUpperCase();
+    if (!cleaned) return;
+    setKnownPallets((prev) =>
+      prev.includes(cleaned) ? prev : [...prev, cleaned]
+    );
+    setActivePallet(cleaned);
+    setCustomPalletDraft("");
+    setEditingPallet(false);
+    setTimeout(() => inputRef.current?.focus(), 30);
+  };
 
   const processBarcode = useCallback(
     async (rawCode: string) => {
@@ -111,6 +178,7 @@ export function ScannerClient({
         client_id: clientId,
         stage,
         raw_barcode: code,
+        pallet_code: stage === "origin" ? activePallet : null,
       });
 
       if ("error" in res && res.error) {
@@ -123,6 +191,7 @@ export function ScannerClient({
           status: "matched",
           eventId: res.eventId ?? null,
           rawBarcode: res.rawBarcode ?? code,
+          palletCode: res.palletCode ?? null,
           productName: res.product?.name ?? null,
           sku: res.product?.client_sku ?? null,
         });
@@ -133,6 +202,7 @@ export function ScannerClient({
           status: "unexpected",
           eventId: res.eventId ?? null,
           rawBarcode: res.rawBarcode ?? code,
+          palletCode: res.palletCode ?? null,
           productName: res.product?.name ?? null,
           sku: res.product?.client_sku ?? null,
         });
@@ -143,6 +213,7 @@ export function ScannerClient({
           status: "unknown_barcode",
           eventId: res.eventId ?? null,
           rawBarcode: res.rawBarcode ?? code,
+          palletCode: res.palletCode ?? null,
           productName: null,
           sku: null,
         });
@@ -153,7 +224,7 @@ export function ScannerClient({
         inputRef.current?.focus();
       }
     },
-    [clientId, loadId, stage, cameraOpen]
+    [clientId, loadId, stage, activePallet, cameraOpen]
   );
 
   const handleScanSubmit = async (e: React.FormEvent) => {
@@ -162,6 +233,26 @@ export function ScannerClient({
     if (!code || busy) return;
     setBarcodeInput("");
     await processBarcode(code);
+  };
+
+  const handleOriginBatchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!batchProductId || batchQty <= 0) return;
+    setBusy(true);
+    const res = await recordOriginBatchAction({
+      load_id: loadId,
+      product_id: batchProductId,
+      pallet_code: activePallet,
+      qty: batchQty,
+    });
+    if (!("error" in res)) {
+      playBeep("ok");
+      setBatchOpen(false);
+      setBatchProductId("");
+      setBatchQty(10);
+    }
+    setBusy(false);
+    setTimeout(() => inputRef.current?.focus(), 30);
   };
 
   const handleUndo = async () => {
@@ -190,6 +281,7 @@ export function ScannerClient({
         status: res.status,
         eventId: feedback.eventId,
         rawBarcode: feedback.rawBarcode,
+        palletCode: feedback.palletCode,
         productName: res.product.name,
         sku: res.product.client_sku,
       });
@@ -227,11 +319,222 @@ export function ScannerClient({
     inputRef.current?.focus();
   };
 
+  const handleVisualOkSingleItem = async (item: StageScanSummaryItem) => {
+    const remaining = Math.max(0, item.expected_qty - item.scanned_qty);
+    if (remaining <= 0) return;
+    setBusy(true);
+    await approveDestinationItemVisuallyAction({
+      load_id: loadId,
+      product_id: item.product_id,
+      pallet_code: item.pallet_code,
+      remaining_qty: remaining,
+    });
+    playBeep("ok");
+    setBusy(false);
+    inputRef.current?.focus();
+  };
+
+  const pendingDestinationItems = items
+    .map((i) => ({
+      product_id: i.product_id,
+      pallet_code: i.pallet_code,
+      remaining_qty: Math.max(0, i.expected_qty - i.scanned_qty),
+    }))
+    .filter((i) => i.remaining_qty > 0);
+
+  const totalPendingBoxes = pendingDestinationItems.reduce(
+    (acc, i) => acc + i.remaining_qty,
+    0
+  );
+
+  const totalScannedBoxes = items.reduce((acc, i) => acc + i.scanned_qty, 0);
+  const totalExpectedBoxes = items.reduce((acc, i) => acc + i.expected_qty, 0);
+
+  const handleConfirmAllVisually = async () => {
+    setBusy(true);
+    await approveEntireLoadVisuallyAction({
+      load_id: loadId,
+      items: pendingDestinationItems,
+    });
+    setBusy(false);
+  };
+
+  const filteredItems = items.filter((item) => {
+    if (!searchFilter.trim()) return true;
+    const q = searchFilter.toLowerCase();
+    const matchesText =
+      item.product_name.toLowerCase().includes(q) ||
+      item.client_sku.toLowerCase().includes(q) ||
+      (item.pallet_code && item.pallet_code.toLowerCase().includes(q));
+    const matchesSubPallet = item.pallets.some((p) =>
+      p.pallet_code.toLowerCase().includes(q)
+    );
+    return Boolean(matchesText || matchesSubPallet);
+  });
+
   const showFocusWarning =
-    !isInputFocused && !cameraOpen && feedback?.status !== "unknown_barcode";
+    !isInputFocused &&
+    !cameraOpen &&
+    !editingPallet &&
+    !batchOpen &&
+    !confirmVisualModalOpen &&
+    feedback?.status !== "unknown_barcode";
 
   return (
     <div className="space-y-4">
+      {/* ETAPA 1 (ORIGEM): IDENTIFICAÇÃO OBRIGATÓRIA DO PALETE ATIVO (US-18) */}
+      {stage === "origin" && (
+        <section className="bg-white border-2 border-[#0D9488] rounded-lg p-4 shadow-subtle space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-[#0D9488]" />
+              <span className="text-xs font-bold uppercase tracking-wider text-[#1C1917]">
+                Palete em Carregamento Agora:
+              </span>
+              <span className="px-2.5 py-0.5 rounded bg-[#0F172A] text-white font-mono text-sm font-bold">
+                {activePallet}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleAddNextPallet}
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#F0FDFA] hover:bg-[#CCFBF1] text-[#0D9488] border border-[#99F6E4] rounded-md text-xs font-bold transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Novo Palete ({nextPalletCode(knownPallets, activePallet)})
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingPallet((prev) => !prev)}
+                className="px-2.5 py-1.5 bg-[#F5F5F4] hover:bg-[#EFEDEB] border border-[#D6D3D1] rounded-md text-xs font-medium text-[#1C1917]"
+              >
+                Etiqueta Própria
+              </button>
+            </div>
+          </div>
+
+          {knownPallets.length > 1 && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] text-[#57534E] mr-1">Alternar:</span>
+              {knownPallets.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => {
+                    setActivePallet(p);
+                    inputRef.current?.focus();
+                  }}
+                  className={`px-2.5 py-1 rounded text-xs font-mono font-semibold border ${
+                    activePallet === p
+                      ? "bg-[#0F172A] text-white border-[#0F172A]"
+                      : "bg-[#FAFAF9] text-[#57534E] border-[#D6D3D1] hover:bg-white"
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {editingPallet && (
+            <form
+              onSubmit={handleSaveCustomPallet}
+              className="flex items-center gap-2 pt-2 border-t border-[#E7E5E4]"
+            >
+              <input
+                value={customPalletDraft}
+                onChange={(e) => setCustomPalletDraft(e.target.value)}
+                placeholder="Bipe ou digite o código da etiqueta do palete (ex: Y6010000428487)..."
+                autoFocus
+                className="flex-1 px-3 py-2 border border-[#D6D3D1] rounded-md text-xs font-mono"
+              />
+              <button
+                type="submit"
+                className="px-3 py-2 bg-[#0F172A] text-white text-xs font-semibold rounded-md"
+              >
+                Usar Código
+              </button>
+            </form>
+          )}
+        </section>
+      )}
+
+      {/* ETAPA 2 (DESTINO): BOTÃO "ESTÁ TUDO CERTO — DAR OK VISUAL NA CARGA TODA" (US-16) */}
+      {stage === "destination" && items.length > 0 && totalPendingBoxes > 0 && (
+        <section className="bg-[#F0FDFA] border border-[#99F6E4] rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-subtle">
+          <div className="space-y-0.5">
+            <p className="text-xs font-bold text-[#0F766E] uppercase tracking-wider">
+              Carga chegou organizada e conferida no olho?
+            </p>
+            <p className="text-xs text-[#1C1917]">
+              Você pode aprovar visualmente as{" "}
+              <strong className="font-mono">{totalPendingBoxes} caixas</strong>{" "}
+              restantes sem precisar bipar uma por uma.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setConfirmVisualModalOpen(true)}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-bold rounded-md shadow-sm transition-colors shrink-0"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            Está Tudo Certo — Dar OK na Carga Toda
+          </button>
+        </section>
+      )}
+
+      {/* MODAL DE TRAVA DE SEGURANÇA DA APROVAÇÃO VISUAL COMPLETA (US-16) */}
+      {confirmVisualModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E7E5E4] rounded-lg max-w-md w-full p-6 shadow-floating space-y-4">
+            <div className="flex items-center gap-2.5 text-[#059669]">
+              <ShieldCheck className="w-6 h-6 shrink-0" />
+              <h3 className="font-serif text-lg font-bold text-[#1C1917]">
+                Confirmar Carga Completa?
+              </h3>
+            </div>
+            <p className="text-sm text-[#57534E] leading-relaxed">
+              Você está declarando que conferiu visualmente e estão presentes todas as{" "}
+              <strong className="text-[#1C1917] font-mono">
+                {totalPendingBoxes} caixas restantes
+              </strong>{" "}
+              ({pendingDestinationItems.length} item/palete).
+            </p>
+            <div className="p-3 rounded bg-[#FAFAF9] border border-[#E7E5E4] text-xs text-[#57534E]">
+              Responsável registrado na auditoria:{" "}
+              <strong className="text-[#1C1917]">{operatorName}</strong> • Modalidade:{" "}
+              <strong>Conferência Visual (Lote OK)</strong>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmVisualModalOpen(false)}
+                className="px-4 py-2 rounded-md border border-[#D6D3D1] text-xs font-semibold text-[#1C1917] hover:bg-[#F5F5F4]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleConfirmAllVisually}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold"
+              >
+                {busy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" />
+                )}
+                Sim, Confirmar Tudo Certo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* HID Focus Loss Warning (US-06) */}
       {showFocusWarning && (
         <button
@@ -258,24 +561,33 @@ export function ScannerClient({
       {/* HID Scanner Input */}
       <form
         onSubmit={handleScanSubmit}
-        className="bg-white border-2 border-ccargo-primary rounded-lg p-4 shadow-subtle space-y-2"
+        className="bg-white border-2 border-[#0F172A] rounded-lg p-4 shadow-subtle space-y-2.5"
       >
-        <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ccargo-primary uppercase tracking-wide">
-            <ScanBarcode className="w-4 h-4 text-ccargo-accent" />
-            Pronto para bipar ({stage === "origin" ? "Origem" : "Descarga"})
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F172A] uppercase tracking-wide">
+            <ScanBarcode className="w-4 h-4 text-[#0D9488]" />
+            {stage === "origin"
+              ? `Bipando para o Palete ${activePallet}`
+              : "Bipar Caixas na Descarga"}
           </span>
           <div className="flex items-center gap-2">
-            <span className="hidden sm:inline font-mono text-xs text-ccargo-text-secondary">
-              Destino: {destinationName}
-            </span>
+            {stage === "origin" && catalogProducts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setBatchOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#F5F5F4] hover:bg-[#EFEDEB] border border-[#D6D3D1] text-xs font-semibold text-[#1C1917]"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#0D9488]" />
+                Lançar Palete Fechado
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setCameraOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-ccargo-surface hover:bg-ccargo-surface-raised border border-ccargo-border-medium text-xs font-semibold text-ccargo-primary"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#F5F5F4] hover:bg-[#EFEDEB] border border-[#D6D3D1] text-xs font-semibold text-[#1C1917]"
             >
-              <Camera className="w-3.5 h-3.5 text-ccargo-accent" />
-              {cameraOpen ? "Fechar Câmera" : "Usar Câmera"}
+              <Camera className="w-3.5 h-3.5 text-[#0D9488]" />
+              {cameraOpen ? "Fechar Câmera" : "Câmera"}
             </button>
           </div>
         </div>
@@ -288,21 +600,65 @@ export function ScannerClient({
             onFocus={() => setIsInputFocused(true)}
             onBlur={() => setIsInputFocused(false)}
             onChange={(e) => setBarcodeInput(e.target.value)}
-            placeholder="Bipe o código de barras ou digite..."
+            placeholder="Bipe o código de barras da caixa ou digite..."
             autoFocus
-            className="flex-1 px-3 py-3 bg-ccargo-bg border border-ccargo-border-medium rounded-md font-mono text-base focus-ring"
+            className="flex-1 px-3 py-3 bg-[#FAFAF9] focus:bg-white border border-[#D6D3D1] rounded-md font-mono text-base focus-ring"
           />
           <button
             type="submit"
             disabled={busy}
-            className="px-4 py-3 bg-ccargo-accent hover:bg-ccargo-accent-hover text-white font-semibold text-sm rounded-md"
+            className="px-5 py-3 bg-[#0D9488] hover:bg-[#0F766E] text-white font-semibold text-sm rounded-md"
           >
-            OK
+            Bipar
           </button>
         </div>
       </form>
 
-      {/* Instant Visual Identification Feedback + Unknown Barcode Linking (US-03) */}
+      {/* Lançamento Rápido de Palete Fechado na Origem */}
+      {stage === "origin" && batchOpen && (
+        <form
+          onSubmit={handleOriginBatchSubmit}
+          className="bg-[#F5F5F4] border border-[#D6D3D1] rounded-lg p-4 space-y-3"
+        >
+          <p className="text-xs font-bold text-[#1C1917]">
+            Adicionar lote fechado direto no Palete{" "}
+            <span className="font-mono text-[#0D9488]">{activePallet}</span>:
+          </p>
+          <div className="grid sm:grid-cols-12 gap-2">
+            <select
+              value={batchProductId}
+              onChange={(e) => setBatchProductId(e.target.value)}
+              required
+              className="sm:col-span-7 px-3 py-2 bg-white border border-[#D6D3D1] rounded-md text-xs"
+            >
+              <option value="">Selecione o produto...</option>
+              {catalogProducts.map((p) => (
+                <option key={p.id} value={p.id}>
+                  [{p.client_sku}] {p.name}
+                </option>
+              ))}
+            </select>
+            <input
+              type="number"
+              min={1}
+              required
+              value={batchQty}
+              onChange={(e) => setBatchQty(Number(e.target.value))}
+              placeholder="Qtd caixas"
+              className="sm:col-span-3 px-3 py-2 bg-white border border-[#D6D3D1] rounded-md text-xs font-mono"
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="sm:col-span-2 py-2 px-3 bg-[#0F172A] text-white text-xs font-semibold rounded-md"
+            >
+              Somar
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Instant Visual Feedback Card */}
       {feedback && (
         <div
           className={`rounded-lg p-4 border shadow-subtle space-y-3 ${
@@ -327,20 +683,24 @@ export function ScannerClient({
                 )}
                 <span>
                   {feedback.status === "matched"
-                    ? "Produto Confirmado (+1)"
+                    ? `Caixa registrada (+1)${
+                        feedback.palletCode
+                          ? ` no Palete ${feedback.palletCode}`
+                          : ""
+                      }`
                     : feedback.status === "unexpected"
-                    ? "Produto fora da lista prevista (+1 Sobra)"
+                    ? "Produto não constava na lista (+1 Sobra)"
                     : "Código não reconhecido no catálogo"}
                 </span>
               </div>
               {feedback.productName && (
-                <p className="text-base font-bold text-ccargo-text-primary">
+                <p className="text-base font-bold text-[#1C1917]">
                   {feedback.sku ? `[${feedback.sku}] ` : ""}
                   {feedback.productName}
                 </p>
               )}
               <p className="text-xs font-mono opacity-80">
-                Código lido: {feedback.rawBarcode} • Destino: {destinationName}
+                Código: {feedback.rawBarcode} • Destino: {destinationName}
               </p>
             </div>
             {feedback.eventId && (
@@ -365,7 +725,7 @@ export function ScannerClient({
                 <select
                   value={linkProductId}
                   onChange={(e) => setLinkProductId(e.target.value)}
-                  className="flex-1 px-2.5 py-1.5 bg-white border border-[#FCA5A5] rounded-md text-xs text-ccargo-text-primary"
+                  className="flex-1 px-2.5 py-1.5 bg-white border border-[#FCA5A5] rounded-md text-xs text-[#1C1917]"
                 >
                   <option value="">
                     Ou vincular este código novo a um produto do cliente...
@@ -380,7 +740,7 @@ export function ScannerClient({
                   type="button"
                   disabled={!linkProductId || busy}
                   onClick={handleQuickLink}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-ccargo-primary text-white text-xs font-semibold rounded-md disabled:opacity-50"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#0F172A] text-white text-xs font-semibold rounded-md disabled:opacity-50"
                 >
                   <Link2 className="w-3.5 h-3.5" />
                   Vincular e Somar +1
@@ -390,12 +750,12 @@ export function ScannerClient({
         </div>
       )}
 
-      {/* Organized Pallets: 1-Click Bulk Confirmation (US-07) */}
-      {pallets.length > 0 && (
-        <section className="bg-ccargo-surface border border-ccargo-border-subtle rounded-lg p-4 space-y-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-ccargo-primary uppercase tracking-wide">
-            <Layers className="w-4 h-4 text-ccargo-accent" />
-            <span>Paletes Organizados (Confirmar Lote Completo)</span>
+      {/* No Destino: Confirmação em 1 Clique por Palete Organizado */}
+      {stage === "destination" && pallets.length > 0 && (
+        <section className="bg-[#F5F5F4] border border-[#E7E5E4] rounded-lg p-4 space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-bold text-[#1C1917] uppercase tracking-wide">
+            <Layers className="w-4 h-4 text-[#0D9488]" />
+            <span>Confirmar Palete Inteiro de Uma Vez</span>
           </div>
           <div className="flex flex-wrap gap-2">
             {pallets.map((pallet) => {
@@ -413,11 +773,11 @@ export function ScannerClient({
                   className={`px-3 py-2 rounded-md text-xs font-semibold border transition-colors ${
                     done
                       ? "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]"
-                      : "bg-white hover:bg-ccargo-surface-raised text-ccargo-primary border-ccargo-border-medium"
+                      : "bg-white hover:bg-[#EFEDEB] text-[#0F172A] border-[#D6D3D1]"
                   }`}
                 >
                   Palete {pallet} ({totalScan}/{totalExp} cx)
-                  {done ? " ✓" : " — Confirmar Tudo"}
+                  {done ? " ✓" : " — Dar OK no Palete"}
                 </button>
               );
             })}
@@ -425,15 +785,42 @@ export function ScannerClient({
         </section>
       )}
 
-      {/* Live Progress List (Expected + Free Scan + Unexpected) */}
-      <section className="bg-white border border-ccargo-border-subtle rounded-lg divide-y divide-ccargo-border-subtle shadow-subtle">
-        {items.length === 0 ? (
-          <div className="p-6 text-center text-sm text-ccargo-text-secondary">
-            Conferência livre pronta: bipe a primeira caixa para iniciar a contagem da carga.
+      {/* Placar Geral & Busca Rápida de Caixa Solta / Palete (US-18) */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+        <div className="text-xs font-mono text-[#57534E]">
+          Total acumulado:{" "}
+          <strong className="text-sm text-[#1C1917]">
+            {totalScannedBoxes}
+            {totalExpectedBoxes > 0 ? ` / ${totalExpectedBoxes}` : ""} caixas
+          </strong>{" "}
+          ({items.length} linhas)
+        </div>
+        {items.length > 0 && (
+          <div className="relative sm:w-72">
+            <Search className="w-3.5 h-3.5 text-[#78716C] absolute left-3 top-2.5" />
+            <input
+              value={searchFilter}
+              onChange={(e) => setSearchFilter(e.target.value)}
+              placeholder="Achar produto, SKU ou palete..."
+              className="w-full pl-8 pr-3 py-1.5 bg-white border border-[#D6D3D1] rounded-md text-xs"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Lista de Produtos Bipados / Esperados com Localização de Palete e OK Visual */}
+      <section className="bg-white border border-[#E7E5E4] rounded-lg divide-y divide-[#E7E5E4] shadow-subtle">
+        {filteredItems.length === 0 ? (
+          <div className="p-6 text-center text-sm text-[#57534E]">
+            {items.length === 0
+              ? `Nenhuma caixa bipada ainda. Selecione o palete (${activePallet}) e bipe a primeira caixa.`
+              : "Nenhum item encontrado para esse filtro."}
           </div>
         ) : (
-          items.map((item, idx) => {
-            const isFreeScanItem = item.expected_qty === 0 && !item.is_unexpected;
+          filteredItems.map((item, idx) => {
+            const isFreeScanItem =
+              item.expected_qty === 0 && !item.is_unexpected;
+            const remaining = Math.max(0, item.expected_qty - item.scanned_qty);
             const diff = item.scanned_qty - item.expected_qty;
 
             return (
@@ -441,23 +828,52 @@ export function ScannerClient({
                 key={`${item.product_id}-${item.pallet_code ?? idx}`}
                 className="p-3.5 flex items-center justify-between gap-3"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <p className="text-sm font-semibold text-ccargo-text-primary truncate">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <p className="text-sm font-semibold text-[#1C1917]">
                       {item.product_name}
                     </p>
                     {item.is_unexpected && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A] rounded-sm shrink-0">
-                        Não Previsto
+                      <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A] rounded-sm">
+                        Sobra / Não Previsto
                       </span>
                     )}
                   </div>
-                  <p className="text-xs font-mono text-ccargo-text-secondary">
-                    SKU: {item.client_sku}
-                    {item.pallet_code ? ` • Palete: ${item.pallet_code}` : ""}
-                  </p>
+                  <div className="flex items-center gap-2 flex-wrap text-xs font-mono text-[#57534E]">
+                    <span>SKU: {item.client_sku}</span>
+                    {item.pallet_code && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F0FDFA] text-[#0D9488] border border-[#99F6E4] font-bold">
+                        <MapPin className="w-3 h-3" />
+                        Palete {item.pallet_code}
+                      </span>
+                    )}
+                    {!item.pallet_code &&
+                      item.pallets.map((p) => (
+                        <span
+                          key={p.pallet_code}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F0FDFA] text-[#0D9488] border border-[#99F6E4] font-bold"
+                        >
+                          <MapPin className="w-3 h-3" />
+                          {p.pallet_code}: {p.qty} cx
+                        </span>
+                      ))}
+                  </div>
                 </div>
-                <div className="text-right shrink-0">
+
+                <div className="flex items-center gap-2.5 shrink-0">
+                  {stage === "destination" && remaining > 0 && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleVisualOkSingleItem(item)}
+                      title="Confirmar visualmente que este item está completo"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#047857] border border-[#A7F3D0] text-xs font-bold transition-colors"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      OK Visual
+                    </button>
+                  )}
+
                   {isFreeScanItem ? (
                     <span className="font-mono text-sm font-bold text-[#059669]">
                       {item.scanned_qty} cx
@@ -469,7 +885,7 @@ export function ScannerClient({
                           ? "text-[#059669]"
                           : diff > 0
                           ? "text-[#D97706]"
-                          : "text-ccargo-primary"
+                          : "text-[#0F172A]"
                       }`}
                     >
                       {item.scanned_qty} / {item.expected_qty}
@@ -481,6 +897,19 @@ export function ScannerClient({
           })
         )}
       </section>
+
+      {/* CTA Final na Origem para Abrir o Relatório e Conferir com o Papel (US-15) */}
+      {stage === "origin" && totalScannedBoxes > 0 && (
+        <div className="pt-2">
+          <Link
+            href={`/loads/${loadId}?conferencia=papel`}
+            className="w-full py-3.5 px-5 bg-[#0F172A] hover:bg-[#1E293B] text-white font-semibold text-sm rounded-md shadow-sm flex items-center justify-center gap-2"
+          >
+            <FileSpreadsheet className="w-5 h-5 text-[#0D9488]" />
+            Finalizar Bipagem e Gerar Relatório p/ Conferir com Papel ({totalScannedBoxes} cx)
+          </Link>
+        </div>
+      )}
     </div>
   );
 }
