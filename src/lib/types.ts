@@ -10,7 +10,11 @@ export type LoadStatus =
   | "in_transit"
   | "dest_checking"
   | "completed"
-  | "divergent";
+  | "divergent"
+  | "cancelled";
+
+export type ApprovalStatus = "pending" | "approved" | "rejected";
+export type DivergenceTriageStatus = "open" | "in_progress" | "resolved";
 
 export type ScanStage = "origin" | "destination";
 export type ScanMode = "box" | "pallet_bulk" | "visual_ok";

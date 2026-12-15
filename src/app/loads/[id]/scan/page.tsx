@@ -6,8 +6,9 @@ import {
   type ExpectedItemRecord,
   type ScanEventRecord,
 } from "@/lib/reconciliation";
-import type { ScanMode, ScanStage } from "@/lib/types";
-import { ArrowLeft, FileSpreadsheet } from "lucide-react";
+import type { LoadStatus, ScanMode, ScanStage } from "@/lib/types";
+import { canScanStage, LOAD_STATUS_LABELS } from "@/lib/load-state-machine";
+import { ArrowLeft, FileSpreadsheet, Lock } from "lucide-react";
 import { ScannerClient } from "./ScannerClient";
 
 export default async function LoadScanPage({
@@ -35,7 +36,7 @@ export default async function LoadScanPage({
     supabase
       .from("loads")
       .select(
-        "id, client_id, load_code, origin_name, destination_name, clients(code, name)"
+        "id, client_id, load_code, status, origin_name, destination_name, clients(code, name)"
       )
       .eq("id", id)
       .single(),
@@ -43,6 +44,38 @@ export default async function LoadScanPage({
 
   if (!load) {
     notFound();
+  }
+
+  const loadStatus = load.status as LoadStatus;
+  const stageCheck = canScanStage(loadStatus, stage);
+  if (!stageCheck.allowed) {
+    return (
+      <div className="max-w-lg mx-auto my-8 bg-white border border-[#FECACA] rounded-lg p-6 shadow-subtle space-y-4">
+        <div className="flex items-center gap-2.5 text-[#B91C1C]">
+          <Lock className="w-5 h-5 shrink-0" />
+          <h1 className="font-serif text-lg font-bold">
+            Bipagem Bloqueada nesta Etapa
+          </h1>
+        </div>
+        <p className="text-sm text-[#57534E]">
+          Status atual da carga <strong>{load.load_code}</strong>:{" "}
+          <span className="font-semibold text-[#1C1917]">
+            {LOAD_STATUS_LABELS[loadStatus] ?? loadStatus}
+          </span>
+          .
+        </p>
+        <p className="text-sm text-[#991B1B] bg-[#FEF2F2] p-3 rounded border border-[#FECACA]">
+          {stageCheck.reason}
+        </p>
+        <Link
+          href={`/loads/${load.id}`}
+          className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0F172A] text-white text-xs font-semibold rounded-md"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          Voltar ao Relatório da Carga
+        </Link>
+      </div>
+    );
   }
 
   // Important: fetch ALL non-reverted scan_events for this load so Destination

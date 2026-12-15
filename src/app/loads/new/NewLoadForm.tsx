@@ -8,6 +8,10 @@ import {
   type ExpectedItemInput,
 } from "./actions";
 import {
+  validatePositiveIntegerQty,
+  validateVehiclePlate,
+} from "@/lib/validations";
+import {
   Camera,
   Loader2,
   Plus,
@@ -70,6 +74,10 @@ export function NewLoadForm({
 
   const [ocrLoading, setOcrLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [duplicateWarning, setDuplicateWarning] = useState<{
+    message: string;
+    existingLoadId: string;
+  } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -221,15 +229,24 @@ export function NewLoadForm({
 
   const addManualItem = () => {
     const product = clientProducts.find((p) => p.id === selectedProductId);
-    if (!product || expectedQty <= 0) return;
+    if (!product) {
+      setError("Selecione um produto do catálogo.");
+      return;
+    }
+    const qtyCheck = validatePositiveIntegerQty(expectedQty);
+    if (!qtyCheck.valid) {
+      setError(qtyCheck.error ?? "Quantidade esperada inválida.");
+      return;
+    }
 
+    setError(null);
     setItems((prev) => [
       ...prev,
       {
         tempId: crypto.randomUUID(),
         product_id: product.id,
         pallet_code: palletCode.trim() || null,
-        expected_qty: expectedQty,
+        expected_qty: qtyCheck.value,
         source: "manual",
         label: `${product.client_sku} — ${product.name}`,
       },
@@ -238,7 +255,7 @@ export function NewLoadForm({
     setExpectedQty(1);
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (confirmDuplicate = false) => {
     if (
       !clientId ||
       !loadCode.trim() ||
@@ -249,8 +266,17 @@ export function NewLoadForm({
       return;
     }
 
+    const plateCheck = validateVehiclePlate(vehiclePlate);
+    if (!plateCheck.valid) {
+      setError(plateCheck.error ?? "Placa inválida.");
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
+    if (!confirmDuplicate) {
+      setDuplicateWarning(null);
+    }
 
     const res = await createLoadAction({
       client_id: clientId,
@@ -267,7 +293,17 @@ export function NewLoadForm({
         source,
       })),
       start_scanning_immediately: true,
+      confirm_duplicate: confirmDuplicate,
     });
+
+    if (res && "duplicateWarning" in res && res.duplicateWarning) {
+      setDuplicateWarning({
+        message: res.error ?? "Carga duplicada encontrada.",
+        existingLoadId: String(res.existingLoadId ?? ""),
+      });
+      setSubmitting(false);
+      return;
+    }
 
     if (res?.error) {
       setError(res.error);
@@ -278,8 +314,34 @@ export function NewLoadForm({
   return (
     <div className="space-y-5">
       {error && (
-        <div className="p-3 rounded-md bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA] text-xs font-medium">
+        <div
+          role="alert"
+          className="p-3 rounded-md bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA] text-xs font-medium"
+        >
           {error}
+        </div>
+      )}
+      {duplicateWarning && (
+        <div className="p-4 rounded-md bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B] text-xs space-y-2">
+          <p className="font-semibold">{duplicateWarning.message}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {duplicateWarning.existingLoadId && (
+              <a
+                href={`/loads/${duplicateWarning.existingLoadId}`}
+                className="px-3 py-1.5 bg-white border border-[#D97706] rounded font-semibold text-[#92400E] hover:bg-[#FFFBEB]"
+              >
+                Ver Carga Existente
+              </a>
+            )}
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleSubmit(true)}
+              className="px-3 py-1.5 bg-[#0F172A] text-white rounded font-semibold hover:bg-[#1E293B]"
+            >
+              Confirmar e Criar Nova Carga Mesmo Assim
+            </button>
+          </div>
         </div>
       )}
       {message && (
@@ -367,7 +429,7 @@ export function NewLoadForm({
           <button
             type="button"
             disabled={submitting}
-            onClick={handleSubmit}
+            onClick={() => handleSubmit(false)}
             className="w-full py-3.5 px-6 bg-[#0D9488] hover:bg-[#0F766E] text-white font-semibold text-sm sm:text-base rounded-md shadow-accent-glow transition-colors flex items-center justify-center gap-2.5 disabled:opacity-60"
           >
             {submitting ? (

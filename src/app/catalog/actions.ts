@@ -2,10 +2,18 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { getAuthenticatedOperator } from "@/lib/audit";
+import { isSupervisorRole } from "@/lib/load-state-machine";
+import { validateBarcode } from "@/lib/validations";
 import type { BarcodeType } from "@/lib/types";
 
 export async function createClientAction(formData: FormData) {
   const supabase = await createClient();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
+  }
+
   const name = String(formData.get("name") || "").trim();
   const code = String(formData.get("code") || "").trim().toUpperCase();
 
@@ -16,10 +24,14 @@ export async function createClientAction(formData: FormData) {
   const { error } = await supabase.from("clients").insert({ name, code });
   if (error) {
     if (error.code === "23505") {
-      return { error: `A sigla "${code}" já está cadastrada para outro cliente.` };
+      return {
+        error: `A sigla "${code}" já está cadastrada para outro cliente.`,
+      };
     }
     if (error.code === "42501") {
-      return { error: "Apenas supervisores ou administradores podem cadastrar clientes." };
+      return {
+        error: "Apenas supervisores ou administradores podem cadastrar clientes.",
+      };
     }
     return { error: error.message };
   }
@@ -31,6 +43,11 @@ export async function createClientAction(formData: FormData) {
 
 export async function createProductWithBarcodeAction(formData: FormData) {
   const supabase = await createClient();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
+  }
+
   const clientId = String(formData.get("client_id") || "");
   const clientSku = String(formData.get("client_sku") || "").trim();
   const name = String(formData.get("name") || "").trim();
@@ -44,6 +61,13 @@ export async function createProductWithBarcodeAction(formData: FormData) {
     return { error: "Cliente, SKU e nome do produto são obrigatórios." };
   }
 
+  if (barcode) {
+    const bcValidation = validateBarcode(barcode, barcodeType);
+    if (!bcValidation.valid) {
+      return { error: bcValidation.error ?? "Código de barras inválido." };
+    }
+  }
+
   const { data: product, error: prodError } = await supabase
     .from("products")
     .insert({
@@ -51,6 +75,8 @@ export async function createProductWithBarcodeAction(formData: FormData) {
       client_sku: clientSku,
       name,
       unit_measure: unitMeasure || "CX",
+      active: true,
+      pending_review: false,
     })
     .select("id")
     .single();
@@ -115,6 +141,11 @@ export async function createProductWithBarcodeAction(formData: FormData) {
 
 export async function addBarcodeAliasAction(formData: FormData) {
   const supabase = await createClient();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
+  }
+
   const productId = String(formData.get("product_id") || "");
   const clientId = String(formData.get("client_id") || "");
   const barcode = String(formData.get("barcode") || "").trim();
@@ -126,10 +157,15 @@ export async function addBarcodeAliasAction(formData: FormData) {
     return { error: "Informe o código de barras." };
   }
 
+  const bcValidation = validateBarcode(barcode, barcodeType);
+  if (!bcValidation.valid) {
+    return { error: bcValidation.error ?? "Código de barras inválido." };
+  }
+
   const { error } = await supabase.from("product_barcodes").insert({
     product_id: productId,
     client_id: clientId,
-    barcode,
+    barcode: bcValidation.normalized,
     barcode_type: barcodeType,
     is_primary: false,
   });
@@ -145,4 +181,98 @@ export async function addBarcodeAliasAction(formData: FormData) {
 
   revalidatePath("/catalog");
   return { success: `Código "${barcode}" vinculado!` };
+}
+
+export async function toggleClientActiveAction(
+  clientId: string,
+  nextActive: boolean
+) {
+  const supabase = await createClient();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) return { error: authErr ?? "Usuário não autenticado." };
+  if (!isSupervisorRole(operator.role)) {
+    return { error: "Apenas supervisores podem ativar ou desativar clientes." };
+  }
+
+  const { error } = await supabase
+    .from("clients")
+    .update({ active: nextActive })
+    .eq("id", clientId);
+
+  if (error) return { error: error.message };
+  revalidatePath("/catalog");
+  revalidatePath("/loads/new");
+  return { success: true };
+}
+
+export async function toggleProductActiveAction(
+  productId: string,
+  nextActive: boolean
+) {
+  const supabase = await createClient();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) return { error: authErr ?? "Usuário não autenticado." };
+  if (!isSupervisorRole(operator.role)) {
+    return { error: "Apenas supervisores podem ativar ou desativar produtos." };
+  }
+
+  const { error } = await supabase
+    .from("products")
+    .update({ active: nextActive })
+    .eq("id", productId);
+
+  if (error) return { error: error.message };
+  revalidatePath("/catalog");
+  revalidatePath("/loads/new");
+  return { success: true };
+}
+
+export async function approveProductReviewAction(productId: string) {
+  const supabase = await createClient();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) return { error: authErr ?? "Usuário não autenticado." };
+  if (!isSupervisorRole(operator.role)) {
+    return { error: "Apenas supervisores podem aprovar revisão de produtos." };
+  }
+
+  const { error } = await supabase
+    .from("products")
+    .update({ pending_review: false })
+    .eq("id", productId);
+
+  if (error) return { error: error.message };
+  revalidatePath("/catalog");
+  return { success: true };
+}
+
+export async function updateOperatorApprovalAction(
+  profileId: string,
+  decision: "approve" | "reject" | "promote_supervisor" | "set_operator"
+) {
+  const supabase = await createClient();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) return { error: authErr ?? "Usuário não autenticado." };
+  if (!isSupervisorRole(operator.role)) {
+    return {
+      error: "Apenas supervisores ou administradores podem gerenciar acessos.",
+    };
+  }
+
+  const patch =
+    decision === "approve"
+      ? { active: true, approval_status: "approved" }
+      : decision === "reject"
+      ? { active: false, approval_status: "rejected" }
+      : decision === "promote_supervisor"
+      ? { role: "supervisor" }
+      : { role: "conferente_origem" };
+
+  const { error } = await supabase
+    .from("profiles")
+    .update(patch)
+    .eq("id", profileId);
+
+  if (error) return { error: error.message };
+  revalidatePath("/catalog");
+  return { success: true };
 }

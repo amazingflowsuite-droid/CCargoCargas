@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { validatePositiveIntegerQty } from "@/lib/validations";
 import {
   recordBarcodeScanAction,
   recordOriginBatchAction,
@@ -113,7 +115,10 @@ export function ScannerClient({
   existingPallets: string[];
   catalogProducts: CatalogProductOption[];
 }) {
+  const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
+  const feedbackRef = useRef<HTMLDivElement>(null);
+  const lastCameraScanRef = useRef<{ code: string; at: number } | null>(null);
   const [activePallet, setActivePallet] = useState<string>(
     existingPallets[existingPallets.length - 1] ?? "P-01"
   );
@@ -139,7 +144,48 @@ export function ScannerClient({
   const [isInputFocused, setIsInputFocused] = useState(true);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [feedback, setFeedback] = useState<LastFeedback | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [linkProductId, setLinkProductId] = useState("");
+  const [confirmPalletCode, setConfirmPalletCode] = useState<string | null>(null);
+  const [pendingOffline, setPendingOffline] = useState<
+    Array<{ code: string; pallet: string | null; at: string }>
+  >([]);
+
+  const offlineKey = `ccargo_offline_${loadId}_${stage}`;
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(offlineKey);
+      if (saved) {
+        setPendingOffline(JSON.parse(saved));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [offlineKey]);
+
+  const persistOffline = useCallback(
+    (next: Array<{ code: string; pallet: string | null; at: string }>) => {
+      setPendingOffline(next);
+      try {
+        if (next.length === 0) localStorage.removeItem(offlineKey);
+        else localStorage.setItem(offlineKey, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [offlineKey]
+  );
+
+  useEffect(() => {
+    if (feedback || scanError) {
+      feedbackRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    }
+  }, [feedback, scanError]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -168,55 +214,87 @@ export function ScannerClient({
   };
 
   const processBarcode = useCallback(
-    async (rawCode: string) => {
+    async (rawCode: string, fromCamera = false) => {
       const code = rawCode.trim();
       if (!code) return;
 
-      setBusy(true);
-      const res = await recordBarcodeScanAction({
-        load_id: loadId,
-        client_id: clientId,
-        stage,
-        raw_barcode: code,
-        pallet_code: stage === "origin" ? activePallet : null,
-      });
+      if (fromCamera) {
+        const now = Date.now();
+        if (
+          lastCameraScanRef.current &&
+          lastCameraScanRef.current.code === code &&
+          now - lastCameraScanRef.current.at < 1200
+        ) {
+          return;
+        }
+        lastCameraScanRef.current = { code, at: now };
+      }
 
-      if ("error" in res && res.error) {
+      setBusy(true);
+      setScanError(null);
+      setToastMsg(null);
+      const palletToSend = stage === "origin" ? activePallet : null;
+
+      try {
+        const res = await recordBarcodeScanAction({
+          load_id: loadId,
+          client_id: clientId,
+          stage,
+          raw_barcode: code,
+          pallet_code: palletToSend,
+        });
+
+        if ("error" in res && res.error) {
+          playBeep("error");
+          if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
+          setScanError(res.error);
+        } else if (res.status === "matched") {
+          playBeep("ok");
+          if (navigator.vibrate) navigator.vibrate(60);
+          setFeedback({
+            status: "matched",
+            eventId: res.eventId ?? null,
+            rawBarcode: res.rawBarcode ?? code,
+            palletCode: res.palletCode ?? null,
+            productName: res.product?.name ?? null,
+            sku: res.product?.client_sku ?? null,
+          });
+          router.refresh();
+        } else if (res.status === "unexpected") {
+          playBeep("warn");
+          if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+          setFeedback({
+            status: "unexpected",
+            eventId: res.eventId ?? null,
+            rawBarcode: res.rawBarcode ?? code,
+            palletCode: res.palletCode ?? null,
+            productName: res.product?.name ?? null,
+            sku: res.product?.client_sku ?? null,
+          });
+          router.refresh();
+        } else {
+          playBeep("error");
+          if (navigator.vibrate) navigator.vibrate([200, 80, 200]);
+          setFeedback({
+            status: "unknown_barcode",
+            eventId: res.eventId ?? null,
+            rawBarcode: res.rawBarcode ?? code,
+            palletCode: res.palletCode ?? null,
+            productName: null,
+            sku: null,
+          });
+        }
+      } catch {
         playBeep("error");
-        if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
-      } else if (res.status === "matched") {
-        playBeep("ok");
-        if (navigator.vibrate) navigator.vibrate(60);
-        setFeedback({
-          status: "matched",
-          eventId: res.eventId ?? null,
-          rawBarcode: res.rawBarcode ?? code,
-          palletCode: res.palletCode ?? null,
-          productName: res.product?.name ?? null,
-          sku: res.product?.client_sku ?? null,
-        });
-      } else if (res.status === "unexpected") {
-        playBeep("warn");
-        if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
-        setFeedback({
-          status: "unexpected",
-          eventId: res.eventId ?? null,
-          rawBarcode: res.rawBarcode ?? code,
-          palletCode: res.palletCode ?? null,
-          productName: res.product?.name ?? null,
-          sku: res.product?.client_sku ?? null,
-        });
-      } else {
-        playBeep("error");
-        if (navigator.vibrate) navigator.vibrate([200, 80, 200]);
-        setFeedback({
-          status: "unknown_barcode",
-          eventId: res.eventId ?? null,
-          rawBarcode: res.rawBarcode ?? code,
-          palletCode: res.palletCode ?? null,
-          productName: null,
-          sku: null,
-        });
+        if (navigator.vibrate) navigator.vibrate([150, 60, 150]);
+        const nextQueue = [
+          ...pendingOffline,
+          { code, pallet: palletToSend, at: new Date().toISOString() },
+        ];
+        persistOffline(nextQueue);
+        setScanError(
+          `Sem conexão no momento. A leitura "${code}" foi salva na fila local para reenvio.`
+        );
       }
 
       setBusy(false);
@@ -224,42 +302,123 @@ export function ScannerClient({
         inputRef.current?.focus();
       }
     },
-    [clientId, loadId, stage, activePallet, cameraOpen]
+    [
+      clientId,
+      loadId,
+      stage,
+      activePallet,
+      cameraOpen,
+      pendingOffline,
+      persistOffline,
+      router,
+    ]
   );
+
+  const handleFlushOffline = async () => {
+    if (pendingOffline.length === 0 || busy) return;
+    setBusy(true);
+    setScanError(null);
+    const remaining = [...pendingOffline];
+    let synced = 0;
+
+    while (remaining.length > 0) {
+      const item = remaining[0];
+      try {
+        const res = await recordBarcodeScanAction({
+          load_id: loadId,
+          client_id: clientId,
+          stage,
+          raw_barcode: item.code,
+          pallet_code: item.pallet,
+        });
+        if ("error" in res && res.error) {
+          setScanError(res.error);
+          break;
+        }
+        remaining.shift();
+        synced++;
+      } catch {
+        setScanError("Ainda sem conexão estável para sincronizar.");
+        break;
+      }
+    }
+
+    persistOffline(remaining);
+    if (synced > 0) {
+      setToastMsg(`${synced} leitura(s) pendente(s) sincronizada(s)!`);
+      router.refresh();
+    }
+    setBusy(false);
+  };
 
   const handleScanSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const code = barcodeInput.trim();
     if (!code || busy) return;
     setBarcodeInput("");
-    await processBarcode(code);
+    await processBarcode(code, false);
   };
 
   const handleOriginBatchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!batchProductId || batchQty <= 0) return;
+    setScanError(null);
+    const qtyCheck = validatePositiveIntegerQty(batchQty);
+    if (!batchProductId || !qtyCheck.valid) {
+      setScanError(
+        qtyCheck.valid
+          ? "Selecione um produto."
+          : qtyCheck.error ?? "Quantidade inválida."
+      );
+      return;
+    }
     setBusy(true);
     const res = await recordOriginBatchAction({
       load_id: loadId,
       product_id: batchProductId,
       pallet_code: activePallet,
-      qty: batchQty,
+      qty: qtyCheck.value,
     });
-    if (!("error" in res)) {
+    if ("error" in res && res.error) {
+      setScanError(res.error);
+    } else {
       playBeep("ok");
+      setToastMsg(`Lote de ${qtyCheck.value} cx adicionado ao palete ${activePallet}.`);
       setBatchOpen(false);
       setBatchProductId("");
       setBatchQty(10);
+      router.refresh();
     }
     setBusy(false);
     setTimeout(() => inputRef.current?.focus(), 30);
   };
 
   const handleUndo = async () => {
-    if (!feedback?.eventId) return;
+    if (!feedback) return;
+    const isUnknown = feedback.status === "unknown_barcode";
+    const undoneCode = feedback.rawBarcode;
+
+    if (!feedback.eventId) {
+      setFeedback(null);
+      if (isUnknown) setToastMsg(`Código ${undoneCode} descartado.`);
+      return;
+    }
+
     setBusy(true);
-    await revertScanEventAction(loadId, feedback.eventId);
-    setFeedback(null);
+    setScanError(null);
+    const res = await revertScanEventAction(loadId, feedback.eventId);
+    if (res && "error" in res && res.error) {
+      setScanError(res.error);
+      // Even if revert fails on an unknown barcode, allow operator to dismiss panel
+      if (isUnknown) setFeedback(null);
+    } else {
+      setFeedback(null);
+      setToastMsg(
+        isUnknown
+          ? `Código desconhecido ${undoneCode} descartado sem somar.`
+          : `Leitura de ${undoneCode} desfeita e total atualizado.`
+      );
+      router.refresh();
+    }
     setBusy(false);
     inputRef.current?.focus();
   };
@@ -550,7 +709,7 @@ export function ScannerClient({
       {/* Camera Fallback (US-08) */}
       {cameraOpen && (
         <CameraBarcodeScanner
-          onDetected={processBarcode}
+          onDetected={(code) => processBarcode(code, true)}
           onClose={() => {
             setCameraOpen(false);
             setTimeout(() => inputRef.current?.focus(), 50);
@@ -600,7 +759,7 @@ export function ScannerClient({
             onFocus={() => setIsInputFocused(true)}
             onBlur={() => setIsInputFocused(false)}
             onChange={(e) => setBarcodeInput(e.target.value)}
-            placeholder="Bipe o código de barras da caixa ou digite..."
+            placeholder="Bipe ou digite o código..."
             autoFocus
             className="flex-1 px-3 py-3 bg-[#FAFAF9] focus:bg-white border border-[#D6D3D1] rounded-md font-mono text-base focus-ring"
           />
@@ -657,6 +816,39 @@ export function ScannerClient({
           </div>
         </form>
       )}
+
+      {/* Feedback de Erro, Fila Offline & Toast */}
+      <div ref={feedbackRef} className="space-y-2">
+        {pendingOffline.length > 0 && (
+          <div className="p-3 rounded-lg bg-[#FEF3C7] border border-[#F59E0B] text-xs text-[#92400E] flex items-center justify-between gap-2 flex-wrap">
+            <span>
+              <strong>{pendingOffline.length}</strong> leitura(s) aguardando
+              conexão para sincronizar.
+            </span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleFlushOffline}
+              className="px-3 py-1 bg-[#0F172A] text-white rounded font-semibold"
+            >
+              Tentar Reenviar Agora
+            </button>
+          </div>
+        )}
+        {scanError && (
+          <div
+            role="alert"
+            className="p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#B91C1C] font-medium"
+          >
+            {scanError}
+          </div>
+        )}
+        {toastMsg && (
+          <div className="p-3 rounded-lg bg-[#ECFDF5] border border-[#A7F3D0] text-xs text-[#047857] font-semibold">
+            {toastMsg}
+          </div>
+        )}
+      </div>
 
       {/* Instant Visual Feedback Card */}
       {feedback && (
@@ -769,7 +961,7 @@ export function ScannerClient({
                   key={pallet}
                   type="button"
                   disabled={done || busy}
-                  onClick={() => handleConfirmPallet(pallet)}
+                  onClick={() => setConfirmPalletCode(pallet)}
                   className={`px-3 py-2 rounded-md text-xs font-semibold border transition-colors ${
                     done
                       ? "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]"
@@ -777,11 +969,52 @@ export function ScannerClient({
                   }`}
                 >
                   Palete {pallet} ({totalScan}/{totalExp} cx)
-                  {done ? " ✓" : " — Dar OK no Palete"}
+                  {done ? " ✓" : " — Conferir Palete"}
                 </button>
               );
             })}
           </div>
+
+          {confirmPalletCode && (
+            <div className="p-3.5 bg-white border-2 border-[#0D9488] rounded-md space-y-2.5 text-xs">
+              <p className="font-bold text-[#0F172A]">
+                Confirmar recebimento do Palete {confirmPalletCode}?
+              </p>
+              <ul className="space-y-1 text-[#57534E]">
+                {items
+                  .filter((i) => i.pallet_code === confirmPalletCode)
+                  .map((i) => (
+                    <li key={i.product_id} className="font-mono">
+                      [{i.client_sku}] {i.product_name}:{" "}
+                      <strong>
+                        {i.scanned_qty} / {i.expected_qty} cx
+                      </strong>
+                    </li>
+                  ))}
+              </ul>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmPalletCode(null)}
+                  className="px-3 py-1.5 border border-[#D6D3D1] rounded font-semibold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    const code = confirmPalletCode;
+                    setConfirmPalletCode(null);
+                    await handleConfirmPallet(code);
+                  }}
+                  className="px-3 py-1.5 bg-[#059669] text-white rounded font-bold"
+                >
+                  Confirmar Palete {confirmPalletCode}
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 

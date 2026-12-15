@@ -3,6 +3,11 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { getAuthenticatedOperator, recordLoadAudit } from "@/lib/audit";
+import {
+  validatePositiveIntegerQty,
+  validateVehiclePlate,
+} from "@/lib/validations";
 
 export interface ExpectedItemInput {
   product_id: string;
@@ -16,20 +21,19 @@ export async function quickCreateOcrProductsAction(
   unmatched: Array<{ client_sku: string; description: string }>
 ) {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { error: "Usuário não autenticado." };
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
   }
 
-  // Deduplicate by SKU
   const uniqueMap = new Map<string, string>();
   for (const item of unmatched) {
     const sku = item.client_sku.trim();
     if (sku && !uniqueMap.has(sku.toLowerCase())) {
-      uniqueMap.set(sku.toLowerCase(), item.description.trim() || `Produto ${sku}`);
+      uniqueMap.set(
+        sku.toLowerCase(),
+        item.description.trim() || `Produto ${sku}`
+      );
     }
   }
 
@@ -54,6 +58,7 @@ export async function quickCreateOcrProductsAction(
         client_sku: sku,
         name,
         unit_measure: "CX",
+        pending_review: true,
       })
       .select("id, client_id, client_sku, name")
       .single();
@@ -85,28 +90,74 @@ export async function createLoadAction(payload: {
   manifest_photo_url: string | null;
   items: ExpectedItemInput[];
   start_scanning_immediately: boolean;
+  confirm_duplicate?: boolean;
 }) {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { error: "Usuário não autenticado." };
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
   }
+
+  const loadCode = payload.load_code.trim();
+  const originName = payload.origin_name.trim();
+  const destinationName = payload.destination_name.trim();
+
+  if (!payload.client_id || !loadCode || !originName || !destinationName) {
+    return {
+      error: "Preencha cliente, número da carga, origem e destino.",
+    };
+  }
+
+  const plateCheck = validateVehiclePlate(payload.vehicle_plate);
+  if (!plateCheck.valid) {
+    return { error: plateCheck.error ?? "Placa inválida." };
+  }
+
+  for (const item of payload.items) {
+    const qtyCheck = validatePositiveIntegerQty(item.expected_qty);
+    if (!qtyCheck.valid) {
+      return {
+        error: `Quantidade esperada inválida: ${qtyCheck.error}`,
+      };
+    }
+  }
+
+  // Check duplicate load_code for same client among non-cancelled loads (3.7)
+  if (!payload.confirm_duplicate) {
+    const { data: existing } = await supabase
+      .from("loads")
+      .select("id, load_code, status, created_at")
+      .eq("client_id", payload.client_id)
+      .ilike("load_code", loadCode)
+      .neq("status", "cancelled")
+      .limit(1)
+      .maybeSingle();
+
+    if (existing) {
+      return {
+        duplicateWarning: true,
+        existingLoadId: existing.id,
+        error: `Já existe uma carga ativa com o número "${existing.load_code}" para este cliente. Confirme apenas se for uma nova viagem legítima.`,
+      };
+    }
+  }
+
+  const initialStatus = payload.start_scanning_immediately
+    ? "origin_checking"
+    : "draft";
 
   const { data: load, error: loadError } = await supabase
     .from("loads")
     .insert({
       client_id: payload.client_id,
-      load_code: payload.load_code.trim(),
-      origin_name: payload.origin_name.trim(),
-      destination_name: payload.destination_name.trim(),
-      vehicle_plate: payload.vehicle_plate.trim() || null,
+      load_code: loadCode,
+      origin_name: originName,
+      destination_name: destinationName,
+      vehicle_plate: plateCheck.normalized,
       driver_name: payload.driver_name.trim() || null,
       manifest_photo_url: payload.manifest_photo_url,
-      status: payload.start_scanning_immediately ? "origin_checking" : "draft",
-      created_by: user.id,
+      status: initialStatus,
+      created_by: operator.id,
     })
     .select("id")
     .single();
@@ -120,7 +171,7 @@ export async function createLoadAction(payload: {
       load_id: load.id,
       product_id: item.product_id,
       pallet_code: item.pallet_code?.trim() || null,
-      expected_qty: item.expected_qty,
+      expected_qty: Math.round(item.expected_qty),
       source: item.source,
     }));
 
@@ -132,6 +183,18 @@ export async function createLoadAction(payload: {
       return { error: itemsError.message };
     }
   }
+
+  await recordLoadAudit(supabase, {
+    load_id: load.id,
+    actor_id: operator.id,
+    actor_name: operator.full_name,
+    event_type: "load_created",
+    description: `Carga ${loadCode} criada (${originName} → ${destinationName})`,
+    metadata: {
+      expected_items_count: payload.items.length,
+      duplicate_confirmed: Boolean(payload.confirm_duplicate),
+    },
+  });
 
   revalidatePath("/dashboard");
   if (payload.start_scanning_immediately) {

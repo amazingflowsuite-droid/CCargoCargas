@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --test src/lib/reconciliation.test.ts"
+    "test": "node --test src/lib/reconciliation.test.ts src/lib/governance.test.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.6.1",

@@ -1,0 +1,132 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  canCancelLoad,
+  canEditLoadMetadata,
+  canFinalizeDestination,
+  canReleaseOrigin,
+  canReopenLoad,
+  canScanStage,
+} from "./load-state-machine.ts";
+import {
+  computeGs1CheckDigit,
+  translateAuthError,
+  validateBarcode,
+  validatePasswordPolicy,
+  validatePositiveIntegerQty,
+  validateVehiclePlate,
+} from "./validations.ts";
+
+describe("Load state machine (3.1)", () => {
+  it("blocks destination scanning before origin is released", () => {
+    const res = canScanStage("origin_checking", "destination");
+    assert.equal(res.allowed, false);
+    assert.match(res.reason ?? "", /após a liberação/i);
+  });
+
+  it("blocks origin scanning after load is released to transit", () => {
+    const res = canScanStage("in_transit", "origin");
+    assert.equal(res.allowed, false);
+    assert.match(res.reason ?? "", /já foi liberada/i);
+  });
+
+  it("blocks any scanning on completed or divergent loads", () => {
+    assert.equal(canScanStage("completed", "origin").allowed, false);
+    assert.equal(canScanStage("completed", "destination").allowed, false);
+    assert.equal(canScanStage("divergent", "destination").allowed, false);
+    assert.equal(canScanStage("cancelled", "origin").allowed, false);
+  });
+
+  it("blocks releasing or finalizing 0-box load without explicit confirmation and reason", () => {
+    assert.equal(canReleaseOrigin("origin_checking", 0, false).allowed, false);
+    assert.equal(canReleaseOrigin("origin_checking", 0, true, "").allowed, false);
+    assert.equal(
+      canReleaseOrigin("origin_checking", 0, true, "Coleta cancelada pelo cliente").allowed,
+      true
+    );
+
+    assert.equal(canFinalizeDestination("in_transit", 0, false).allowed, false);
+    assert.equal(
+      canFinalizeDestination("in_transit", 0, true, "Mercadoria devolvida na rota").allowed,
+      true
+    );
+  });
+
+  it("blocks finalizing destination while still at origin", () => {
+    const res = canFinalizeDestination("origin_checking", 10, false);
+    assert.equal(res.allowed, false);
+    assert.match(res.reason ?? "", /antes de liberar/i);
+  });
+
+  it("restricts reopening and post-release editing to supervisors with reason", () => {
+    assert.equal(canReopenLoad("completed", "conferente_origem", "Erro").allowed, false);
+    assert.equal(canReopenLoad("completed", "supervisor", "").allowed, false);
+    assert.equal(
+      canReopenLoad("completed", "supervisor", "Faltou bipar 1 palete").allowed,
+      true
+    );
+
+    assert.equal(
+      canEditLoadMetadata("in_transit", "conferente_origem", "Ajuste").allowed,
+      false
+    );
+    assert.equal(
+      canEditLoadMetadata("in_transit", "supervisor", "Correção de placa").allowed,
+      true
+    );
+    assert.equal(
+      canCancelLoad("origin_checking", "Carga criada em duplicidade").allowed,
+      true
+    );
+  });
+});
+
+describe("Input validations (3.7 & 3.4)", () => {
+  it("validates Brazilian old and Mercosul plates and rejects invalid ones like '123'", () => {
+    assert.equal(validateVehiclePlate("").valid, true);
+    assert.equal(validateVehiclePlate("123").valid, false);
+    assert.deepEqual(validateVehiclePlate("abc1234"), {
+      valid: true,
+      normalized: "ABC-1234",
+    });
+    assert.deepEqual(validateVehiclePlate("bra2e19"), {
+      valid: true,
+      normalized: "BRA2E19",
+    });
+  });
+
+  it("validates DUN-14 and EAN-13 with GS1 check digits and rejects '123'", () => {
+    assert.equal(validateBarcode("123", "dun14").valid, false);
+    assert.equal(validateBarcode("123", "ean13").valid, false);
+
+    const eanBody = "789100010010";
+    const eanCheck = computeGs1CheckDigit(eanBody);
+    assert.equal(validateBarcode(`${eanBody}${eanCheck}`, "ean13").valid, true);
+    assert.equal(
+      validateBarcode(`${eanBody}${(eanCheck + 1) % 10}`, "ean13").valid,
+      false
+    );
+
+    const dunBody = "1789100010010";
+    const dunCheck = computeGs1CheckDigit(dunBody);
+    assert.equal(validateBarcode(`${dunBody}${dunCheck}`, "dun14").valid, true);
+  });
+
+  it("rejects negative, zero, and non-integer quantities without silent sign flipping", () => {
+    assert.equal(validatePositiveIntegerQty(-5).valid, false);
+    assert.equal(validatePositiveIntegerQty("-5").valid, false);
+    assert.equal(validatePositiveIntegerQty(0).valid, false);
+    assert.equal(validatePositiveIntegerQty(1.5).valid, false);
+    assert.deepEqual(validatePositiveIntegerQty("12"), { valid: true, value: 12 });
+  });
+
+  it("enforces password policy and translates auth errors to Portuguese", () => {
+    assert.equal(validatePasswordPolicy("123456").valid, false);
+    assert.equal(validatePasswordPolicy("abcdefgh").valid, false);
+    assert.equal(validatePasswordPolicy("Ccarga123").valid, true);
+    assert.match(
+      translateAuthError("User already registered"),
+      /Se este e-mail ainda não tiver conta/i
+    );
+  });
+});

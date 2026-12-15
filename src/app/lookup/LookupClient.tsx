@@ -62,7 +62,13 @@ export function LookupClient({ clients }: { clients: ClientOption[] }) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!barcode.trim() || loading) return;
+    if (loading) return;
+    if (!barcode.trim()) {
+      setError("Digite ou bipe um código de barras ou SKU para consultar.");
+      setMatches(null);
+      inputRef.current?.focus();
+      return;
+    }
     const current = barcode;
     setBarcode("");
     await runLookup(current);
@@ -119,7 +125,7 @@ export function LookupClient({ clients }: { clients: ClientOption[] }) {
               type="text"
               value={barcode}
               onChange={(e) => setBarcode(e.target.value)}
-              placeholder="Bipe o código de barras ou digite o SKU..."
+              placeholder="Bipe ou digite o SKU..."
               autoFocus
               className="flex-1 px-3 py-2.5 bg-[#FAFAF9] focus:bg-white border border-[#D6D3D1] rounded-md font-mono text-sm focus-ring"
             />

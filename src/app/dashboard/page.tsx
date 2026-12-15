@@ -11,6 +11,9 @@ import {
   Layers,
   SearchCode,
   ArrowRight,
+  Clock,
+  ShieldAlert,
+  Search,
 } from "lucide-react";
 
 interface LoadMetrics {
@@ -21,7 +24,34 @@ interface LoadMetrics {
   palletCount: number;
 }
 
-export default async function DashboardPage() {
+function formatAgeLabel(iso: string | null | undefined): {
+  label: string;
+  hours: number;
+} {
+  if (!iso) return { label: "agora", hours: 0 };
+  const diffMs = Date.now() - new Date(iso).getTime();
+  const hours = Math.max(0, Math.floor(diffMs / (1000 * 60 * 60)));
+  if (hours < 1) {
+    const mins = Math.max(1, Math.floor(diffMs / (1000 * 60)));
+    return { label: `há ${mins} min`, hours: 0 };
+  }
+  if (hours < 24) {
+    return { label: `há ${hours}h`, hours };
+  }
+  const days = Math.floor(hours / 24);
+  return { label: `há ${days}d`, hours };
+}
+
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ q?: string; status?: string; client_id?: string }>;
+}) {
+  const sp = await searchParams;
+  const q = (sp.q ?? "").trim();
+  const statusFilter = (sp.status ?? "").trim();
+  const clientFilter = (sp.client_id ?? "").trim();
+
   const supabase = await createClient();
   const {
     data: { user },
@@ -31,13 +61,71 @@ export default async function DashboardPage() {
     redirect("/login");
   }
 
-  const { data: loads } = await supabase
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("full_name, role, active, approval_status")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  if (!profile || !profile.active || profile.approval_status !== "approved") {
+    return (
+      <div className="max-w-lg mx-auto my-12 bg-white border border-[#FDE68A] rounded-lg p-6 shadow-subtle space-y-4 text-center">
+        <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-[#FEF3C7] text-[#B45309]">
+          <ShieldAlert className="w-6 h-6" />
+        </div>
+        <h1 className="font-serif text-xl font-bold text-[#1C1917]">
+          Cadastro Aguardando Aprovação
+        </h1>
+        <p className="text-sm text-[#57534E]">
+          Olá, <strong>{profile?.full_name || user.email}</strong>. Seu acesso
+          foi registrado como pendente de aprovação por um supervisor. Assim que
+          for liberado, você poderá visualizar e conferir as cargas.
+        </p>
+        <p className="text-xs text-[#78716C]">
+          Use o botão de sair no topo caso precise trocar de operador neste
+          aparelho.
+        </p>
+      </div>
+    );
+  }
+
+  let loadsQuery = supabase
     .from("loads")
     .select(
-      "id, load_code, origin_name, destination_name, vehicle_plate, status, created_at, dispatched_at, received_at, clients(name, code)"
+      "id, client_id, load_code, origin_name, destination_name, vehicle_plate, status, created_at, dispatched_at, received_at, clients(name, code)"
     )
     .order("created_at", { ascending: false })
-    .limit(50);
+    .limit(60);
+
+  if (q) {
+    loadsQuery = loadsQuery.ilike("load_code", `%${q}%`);
+  }
+  if (statusFilter) {
+    loadsQuery = loadsQuery.eq("status", statusFilter);
+  } else {
+    loadsQuery = loadsQuery.neq("status", "cancelled");
+  }
+  if (clientFilter) {
+    loadsQuery = loadsQuery.eq("client_id", clientFilter);
+  }
+
+  const [{ data: loads }, { data: clients }, { data: openDivergences }] =
+    await Promise.all([
+      loadsQuery,
+      supabase
+        .from("clients")
+        .select("id, code, name")
+        .eq("active", true)
+        .order("name"),
+      supabase
+        .from("divergences")
+        .select(
+          "id, load_id, stage, divergence_type, diff_qty, reason, triage_status, created_at, loads(load_code, clients(code, name)), products(client_sku, name), reporter:profiles!divergences_reported_by_fkey(full_name)"
+        )
+        .eq("resolved", false)
+        .order("created_at", { ascending: true })
+        .limit(30),
+    ]);
 
   const loadList = loads ?? [];
   const loadIds = loadList.map((l) => l.id);
@@ -119,9 +207,12 @@ export default async function DashboardPage() {
   );
   const divergentLoads = loadList.filter((l) => l.status === "divergent");
   const completedLoads = loadList.filter((l) => l.status === "completed");
+  const cancelledLoads = loadList.filter((l) => l.status === "cancelled");
+
+  const activeDivergences = openDivergences ?? [];
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       {/* Cabeçalho Operacional Limpo */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#E7E5E4] pb-4">
         <div>
@@ -129,7 +220,7 @@ export default async function DashboardPage() {
             Painel de Operação de Cargas
           </h1>
           <p className="text-sm text-[#57534E] mt-0.5">
-            Selecione abaixo a etapa em que você está atuando: <strong>1. Coleta no Cliente</strong> ou{" "}
+            <strong>1. Coleta no Cliente</strong> ou{" "}
             <strong>2. Conferência de Chegada no Destino</strong>.
           </p>
         </div>
@@ -142,24 +233,153 @@ export default async function DashboardPage() {
         </Link>
       </div>
 
-      {/* 2 GRANDES BLOCOS GUIADOS DA JORNADA OPERACIONAL (US-14) */}
-      <div className="grid lg:grid-cols-2 gap-6 items-start">
-        {/* BLOCO 1: NA ORIGEM (SAÍDA DO CLIENTE) */}
-        <section className="bg-white border border-[#E7E5E4] rounded-lg p-5 sm:p-6 shadow-subtle space-y-5">
-          <div className="flex items-start justify-between gap-3">
-            <div className="space-y-1">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-sm text-[11px] font-bold uppercase tracking-wider bg-[#F0FDFA] text-[#0D9488] border border-[#99F6E4]">
-                Etapa 1 • Lá no Cliente (Origem)
-              </span>
-              <h2 className="text-lg font-bold text-[#1C1917] pt-1">
-                Coleta & Carregamento de Paletes
+      {/* FILA PRIORITÁRIA DE TRATATIVA DE DIVERGÊNCIAS (3.5) */}
+      {activeDivergences.length > 0 && (
+        <section className="bg-[#FEF2F2] border-2 border-[#FCA5A5] rounded-lg p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 text-[#991B1B] font-bold text-sm">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <h2>
+                Fila de Tratativa de Divergências ({activeDivergences.length})
               </h2>
-              <p className="text-xs text-[#57534E] leading-relaxed">
-                Identifique o palete (<span className="font-mono">P-01</span>,{" "}
-                <span className="font-mono">P-02</span>...), bipe as caixas e no final gere o{" "}
-                <strong>Relatório da Coleta</strong> para bater com o papel do cliente.
-              </p>
             </div>
+            <span className="text-[11px] font-semibold text-[#B91C1C]">
+              Ação imediata para evitar perda de prazo
+            </span>
+          </div>
+
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {activeDivergences.map((d) => {
+              const loadObj = Array.isArray(d.loads) ? d.loads[0] : d.loads;
+              const clientObj = loadObj
+                ? Array.isArray(loadObj.clients)
+                  ? loadObj.clients[0]
+                  : loadObj.clients
+                : null;
+              const prod = Array.isArray(d.products)
+                ? d.products[0]
+                : d.products;
+              const reporter = Array.isArray(d.reporter)
+                ? d.reporter[0]
+                : d.reporter;
+              const age = formatAgeLabel(d.created_at);
+              const isCriticalAge = age.hours >= 48;
+
+              return (
+                <Link
+                  key={d.id}
+                  href={`/loads/${d.load_id}`}
+                  className="bg-white border border-[#FCA5A5] hover:border-[#DC2626] rounded-md p-3 space-y-1.5 transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-bold text-[#991B1B]">
+                      {clientObj?.code ? `[${clientObj.code}] ` : ""}
+                      {loadObj?.load_code ?? "Carga"}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold rounded ${
+                        isCriticalAge
+                          ? "bg-[#991B1B] text-white"
+                          : "bg-[#FEF3C7] text-[#92400E]"
+                      }`}
+                    >
+                      <Clock className="w-3 h-3" />
+                      {age.label}
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold text-[#1C1917] truncate">
+                    [{prod?.client_sku ?? "-"}] {prod?.name ?? "Item"} (
+                    {d.diff_qty > 0 ? `+${d.diff_qty}` : d.diff_qty} cx)
+                  </p>
+                  <p className="text-[11px] text-[#57534E] truncate">
+                    {d.stage === "origin" ? "Coleta" : "Descarga"} • Por{" "}
+                    {reporter?.full_name ?? "Operador"} •{" "}
+                    <span className="font-semibold">
+                      {d.triage_status === "in_progress"
+                        ? "Em tratativa"
+                        : "Aberta"}
+                    </span>
+                  </p>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* BUSCA E FILTROS DO DIA A DIA (4.4) */}
+      <form
+        method="GET"
+        className="bg-white border border-[#E7E5E4] rounded-lg p-3.5 shadow-subtle grid sm:grid-cols-12 gap-2.5 items-center"
+      >
+        <div className="relative sm:col-span-5">
+          <Search className="w-4 h-4 text-[#78716C] absolute left-3 top-2.5" />
+          <input
+            name="q"
+            defaultValue={q}
+            placeholder="Buscar nº da carga..."
+            className="w-full pl-9 pr-3 py-2 bg-[#FAFAF9] border border-[#D6D3D1] rounded-md text-xs sm:text-sm focus:bg-white focus-ring"
+          />
+        </div>
+        <select
+          name="client_id"
+          defaultValue={clientFilter}
+          className="sm:col-span-3 px-3 py-2 bg-[#FAFAF9] border border-[#D6D3D1] rounded-md text-xs sm:text-sm"
+        >
+          <option value="">Todos os clientes</option>
+          {(clients ?? []).map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.code} — {c.name}
+            </option>
+          ))}
+        </select>
+        <select
+          name="status"
+          defaultValue={statusFilter}
+          className="sm:col-span-2 px-3 py-2 bg-[#FAFAF9] border border-[#D6D3D1] rounded-md text-xs sm:text-sm"
+        >
+          <option value="">Ativas</option>
+          <option value="origin_checking">Na Origem</option>
+          <option value="in_transit">Em Trânsito</option>
+          <option value="dest_checking">Em Descarga</option>
+          <option value="divergent">Com Divergência</option>
+          <option value="completed">Concluídas</option>
+          <option value="cancelled">Canceladas</option>
+        </select>
+        <div className="sm:col-span-2 flex gap-1.5">
+          <button
+            type="submit"
+            className="flex-1 py-2 px-3 bg-[#0F172A] text-white text-xs font-semibold rounded-md"
+          >
+            Filtrar
+          </button>
+          {(q || statusFilter || clientFilter) && (
+            <Link
+              href="/dashboard"
+              className="py-2 px-2.5 bg-[#F5F5F4] border border-[#D6D3D1] text-[#1C1917] text-xs font-semibold rounded-md"
+            >
+              Limpar
+            </Link>
+          )}
+        </div>
+      </form>
+
+      {/* 2 GRANDES BLOCOS GUIADOS DA JORNADA OPERACIONAL */}
+      <div className="grid lg:grid-cols-2 gap-6 items-start">
+        {/* BLOCO 1: NA ORIGEM */}
+        <section className="bg-white border border-[#E7E5E4] rounded-lg p-5 sm:p-6 shadow-subtle space-y-5">
+          <div className="space-y-1">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-sm text-[11px] font-bold uppercase tracking-wider bg-[#F0FDFA] text-[#0D9488] border border-[#99F6E4]">
+              Etapa 1 • Lá no Cliente (Origem)
+            </span>
+            <h2 className="text-lg font-bold text-[#1C1917] pt-1">
+              Coleta & Carregamento de Paletes
+            </h2>
+            <p className="text-xs text-[#57534E] leading-relaxed">
+              Identifique o palete (<span className="font-mono">P-01</span>,{" "}
+              <span className="font-mono">P-02</span>...), bipe as caixas e no
+              final confira com o papel do cliente.
+            </p>
           </div>
 
           <Link
@@ -172,15 +392,13 @@ export default async function DashboardPage() {
           </Link>
 
           <div className="space-y-2.5 pt-1">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[#57534E]">
-                Coletas em Andamento na Origem ({originLoads.length})
-              </h3>
-            </div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#57534E]">
+              Coletas em Andamento na Origem ({originLoads.length})
+            </h3>
 
             {originLoads.length === 0 ? (
               <div className="rounded-md bg-[#FAFAF9] border border-dashed border-[#D6D3D1] p-5 text-center text-xs text-[#78716C]">
-                Nenhuma coleta aberta na origem agora. Clique no botão acima quando iniciar um carregamento.
+                Nenhuma coleta aberta na origem agora.
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -189,11 +407,17 @@ export default async function DashboardPage() {
                     ? load.clients[0]
                     : load.clients;
                   const m = metricsMap.get(load.id)!;
+                  const age = formatAgeLabel(load.created_at);
+                  const isStale = age.hours >= 4;
 
                   return (
                     <div
                       key={load.id}
-                      className="rounded-lg border border-[#E7E5E4] bg-[#FAFAF9] p-4 space-y-3"
+                      className={`rounded-lg border p-4 space-y-3 ${
+                        isStale
+                          ? "border-[#F59E0B] bg-[#FFFBEB]/60"
+                          : "border-[#E7E5E4] bg-[#FAFAF9]"
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -213,12 +437,20 @@ export default async function DashboardPage() {
                             )}
                           </div>
                           <p className="text-xs text-[#57534E] mt-1">
-                            {load.origin_name} → <strong>{load.destination_name}</strong>
+                            {load.origin_name} →{" "}
+                            <strong>{load.destination_name}</strong>
                           </p>
                         </div>
-                        <span className="px-2 py-0.5 text-[11px] font-semibold rounded-sm bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A] shrink-0">
-                          Carregando
-                        </span>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span className="px-2 py-0.5 text-[11px] font-semibold rounded-sm bg-[#FEF3C7] text-[#B45309] border border-[#FDE68A]">
+                            Carregando
+                          </span>
+                          {isStale && (
+                            <span className="text-[10px] font-bold text-[#B45309]">
+                              Parada {age.label}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-3 text-xs font-mono text-[#1C1917] bg-white px-3 py-2 rounded border border-[#E7E5E4]">
@@ -260,7 +492,7 @@ export default async function DashboardPage() {
           </div>
         </section>
 
-        {/* BLOCO 2: NO DESTINO (CHEGADA / DESCARGA NA CCARGO) */}
+        {/* BLOCO 2: NO DESTINO */}
         <section className="bg-white border border-[#E7E5E4] rounded-lg p-5 sm:p-6 shadow-subtle space-y-5">
           <div className="space-y-1">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-sm text-[11px] font-bold uppercase tracking-wider bg-[#F0F9FF] text-[#0369A1] border border-[#BAE6FD]">
@@ -270,8 +502,9 @@ export default async function DashboardPage() {
               Conferência de Descarga & Recebimento
             </h2>
             <p className="text-xs text-[#57534E] leading-relaxed">
-              Confira cargas que saíram da origem: bipe caixas soltas, localize itens pelo palete ou dê{" "}
-              <strong>&ldquo;Está Tudo Certo (OK Visual)&rdquo;</strong> quando os paletes chegarem organizados.
+              Confira cargas que saíram da origem: bipe caixas soltas, localize
+              itens pelo palete ou dê{" "}
+              <strong>&ldquo;Conferido Visualmente&rdquo;</strong>.
             </p>
           </div>
 
@@ -286,9 +519,6 @@ export default async function DashboardPage() {
                 <p className="text-xs font-medium text-[#57534E]">
                   Nenhuma carga em trânsito aguardando descarga no momento.
                 </p>
-                <p className="text-[11px] text-[#78716C]">
-                  Assim que uma coleta for liberada na Etapa 1, ela aparecerá aqui automaticamente.
-                </p>
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -299,11 +529,19 @@ export default async function DashboardPage() {
                   const m = metricsMap.get(load.id)!;
                   const baselineBoxes =
                     m.originBoxes > 0 ? m.originBoxes : m.expectedBoxes;
+                  const age = formatAgeLabel(
+                    load.dispatched_at ?? load.created_at
+                  );
+                  const isStale = age.hours >= 48;
 
                   return (
                     <div
                       key={load.id}
-                      className="rounded-lg border border-[#BAE6FD] bg-[#F0F9FF]/40 p-4 space-y-3"
+                      className={`rounded-lg border p-4 space-y-3 ${
+                        isStale
+                          ? "border-[#F59E0B] bg-[#FFFBEB]/60"
+                          : "border-[#BAE6FD] bg-[#F0F9FF]/40"
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -327,15 +565,24 @@ export default async function DashboardPage() {
                             <strong>{load.destination_name}</strong>
                           </p>
                         </div>
-                        <span className="px-2 py-0.5 text-[11px] font-semibold rounded-sm bg-[#F0F9FF] text-[#0369A1] border border-[#BAE6FD] shrink-0">
-                          {m.destBoxes > 0 ? "Em Descarga" : "Aguardando Chegada"}
-                        </span>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span className="px-2 py-0.5 text-[11px] font-semibold rounded-sm bg-[#F0F9FF] text-[#0369A1] border border-[#BAE6FD]">
+                            {m.destBoxes > 0
+                              ? "Em Descarga"
+                              : "Aguardando Chegada"}
+                          </span>
+                          {isStale && (
+                            <span className="text-[10px] font-bold text-[#B45309]">
+                              Em trânsito {age.label}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       <div className="flex items-center justify-between gap-2 text-xs font-mono bg-white px-3 py-2 rounded border border-[#E7E5E4]">
                         <span>
                           Saíram: <strong>{baselineBoxes}</strong> cx (
-                          {m.productCount} produtos • {m.palletCount} paletes)
+                          {m.productCount} prod • {m.palletCount} pal)
                         </span>
                         <span className="font-bold text-[#0D9488]">
                           Conferidas: {m.destBoxes}/{baselineBoxes}
@@ -366,7 +613,7 @@ export default async function DashboardPage() {
         </section>
       </div>
 
-      {/* BLOCO 3: ALERTAS DE DIVERGÊNCIA ABERTOS (SE HOUVER) */}
+      {/* BLOCO 3: CARGAS COM DIVERGÊNCIA */}
       {divergentLoads.length > 0 && (
         <section className="bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-5 space-y-3">
           <div className="flex items-center gap-2 text-[#B91C1C] font-bold text-sm">
@@ -408,7 +655,7 @@ export default async function DashboardPage() {
         <section className="space-y-3">
           <h2 className="text-xs font-bold uppercase tracking-wider text-[#57534E] flex items-center gap-1.5">
             <CheckCircle2 className="w-4 h-4 text-[#059669]" />
-            Últimas Cargas Concluídas sem Pendência ({completedLoads.length})
+            Últimas Cargas Concluídas ({completedLoads.length})
           </h2>
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {completedLoads.slice(0, 9).map((load) => {
@@ -437,6 +684,29 @@ export default async function DashboardPage() {
                 </Link>
               );
             })}
+          </div>
+        </section>
+      )}
+
+      {/* BLOCO 5: CARGAS CANCELADAS (VISÍVEL AO FILTRAR) */}
+      {cancelledLoads.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-[#78716C]">
+            Cargas Canceladas ({cancelledLoads.length})
+          </h2>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {cancelledLoads.map((load) => (
+              <Link
+                key={load.id}
+                href={`/loads/${load.id}`}
+                className="bg-[#FAFAF9] border border-[#D6D3D1] rounded-md p-3.5 flex items-center justify-between gap-2"
+              >
+                <span className="font-mono text-xs font-bold text-[#78716C] line-through">
+                  {load.load_code}
+                </span>
+                <span className="text-[11px] text-[#78716C]">Cancelada</span>
+              </Link>
+            ))}
           </div>
         </section>
       )}

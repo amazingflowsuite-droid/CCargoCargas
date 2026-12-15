@@ -6,6 +6,10 @@ import {
   createClientAction,
   createProductWithBarcodeAction,
   addBarcodeAliasAction,
+  toggleProductActiveAction,
+  approveProductReviewAction,
+  updateOperatorApprovalAction,
+  toggleClientActiveAction,
 } from "./actions";
 
 interface ClientItem {
@@ -286,5 +290,137 @@ export function AddBarcodeAliasForm({
       </form>
       {error && <p className="text-xs text-[#B91C1C]">{error}</p>}
     </div>
+  );
+}
+
+export function OperatorApprovalButtons({
+  profileId,
+  approvalStatus,
+  role,
+}: {
+  profileId: string;
+  approvalStatus: string;
+  role: string;
+}) {
+  const [loading, setLoading] = useState(false);
+
+  const run = async (
+    decision: "approve" | "reject" | "promote_supervisor" | "set_operator"
+  ) => {
+    setLoading(true);
+    await updateOperatorApprovalAction(profileId, decision);
+    setLoading(false);
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {approvalStatus !== "approved" && (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => run("approve")}
+          className="px-2.5 py-1 bg-[#059669] text-white text-xs font-semibold rounded"
+        >
+          Aprovar
+        </button>
+      )}
+      {approvalStatus !== "rejected" && (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => run("reject")}
+          className="px-2.5 py-1 bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA] text-xs font-semibold rounded"
+        >
+          Recusar
+        </button>
+      )}
+      {approvalStatus === "approved" && role !== "admin" && (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() =>
+            run(role === "supervisor" ? "set_operator" : "promote_supervisor")
+          }
+          className="px-2.5 py-1 bg-[#F5F5F4] border border-[#D6D3D1] text-[#1C1917] text-xs font-semibold rounded"
+        >
+          {role === "supervisor" ? "Tornar Operador" : "Tornar Supervisor"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function ProductGovernanceButtons({
+  productId,
+  active,
+  pendingReview,
+}: {
+  productId: string;
+  active: boolean;
+  pendingReview: boolean;
+}) {
+  const [loading, setLoading] = useState(false);
+
+  return (
+    <div className="flex items-center gap-1.5">
+      {pendingReview && (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={async () => {
+            setLoading(true);
+            await approveProductReviewAction(productId);
+            setLoading(false);
+          }}
+          className="px-2 py-1 bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B] text-[11px] font-semibold rounded"
+        >
+          Aprovar Revisão
+        </button>
+      )}
+      <button
+        type="button"
+        disabled={loading}
+        onClick={async () => {
+          setLoading(true);
+          await toggleProductActiveAction(productId, !active);
+          setLoading(false);
+        }}
+        className={`px-2 py-1 text-[11px] font-semibold rounded border ${
+          active
+            ? "bg-white border-[#D6D3D1] text-[#57534E] hover:text-[#DC2626]"
+            : "bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]"
+        }`}
+      >
+        {active ? "Desativar" : "Reativar"}
+      </button>
+    </div>
+  );
+}
+
+export function ClientActiveToggle({
+  clientId,
+  active,
+}: {
+  clientId: string;
+  active: boolean;
+}) {
+  const [loading, setLoading] = useState(false);
+  return (
+    <button
+      type="button"
+      disabled={loading}
+      onClick={async () => {
+        setLoading(true);
+        await toggleClientActiveAction(clientId, !active);
+        setLoading(false);
+      }}
+      className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
+        active
+          ? "bg-white border-[#D6D3D1] text-[#57534E] hover:text-[#DC2626]"
+          : "bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]"
+      }`}
+    >
+      {active ? "Desativar" : "Reativar"}
+    </button>
   );
 }

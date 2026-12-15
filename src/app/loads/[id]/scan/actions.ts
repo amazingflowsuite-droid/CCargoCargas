@@ -3,7 +3,33 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import type { BarcodeType, ScanStage } from "@/lib/types";
+import { getAuthenticatedOperator, recordLoadAudit } from "@/lib/audit";
+import { canScanStage } from "@/lib/load-state-machine";
+import { validateBarcode, validatePositiveIntegerQty } from "@/lib/validations";
+import type { BarcodeType, LoadStatus, ScanStage } from "@/lib/types";
+
+async function getLoadForScan(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  loadId: string,
+  stage: ScanStage
+) {
+  const { data: load } = await supabase
+    .from("loads")
+    .select("id, status, client_id, pallet_seals")
+    .eq("id", loadId)
+    .maybeSingle();
+
+  if (!load) {
+    return { load: null, error: "Carga não encontrada." };
+  }
+
+  const check = canScanStage(load.status as LoadStatus, stage);
+  if (!check.allowed) {
+    return { load: null, error: check.reason ?? "Operação não permitida nesta etapa." };
+  }
+
+  return { load };
+}
 
 export async function recordBarcodeScanAction(payload: {
   load_id: string;
@@ -13,12 +39,18 @@ export async function recordBarcodeScanAction(payload: {
   pallet_code?: string | null;
 }) {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
+  }
 
-  if (!user) {
-    return { error: "Usuário não autenticado." };
+  const { load, error: stateErr } = await getLoadForScan(
+    supabase,
+    payload.load_id,
+    payload.stage
+  );
+  if (!load) {
+    return { error: stateErr ?? "Carga bloqueada para bipagem." };
   }
 
   const barcode = payload.raw_barcode.trim();
@@ -30,7 +62,7 @@ export async function recordBarcodeScanAction(payload: {
 
   const { data: barcodeRow } = await supabase
     .from("product_barcodes")
-    .select("product_id, products(id, client_sku, name)")
+    .select("product_id, products(id, client_sku, name, active)")
     .eq("client_id", payload.client_id)
     .eq("barcode", barcode)
     .maybeSingle();
@@ -47,7 +79,7 @@ export async function recordBarcodeScanAction(payload: {
         qty: 1,
         scan_mode: "box",
         status: "unknown_barcode",
-        scanned_by: user.id,
+        scanned_by: operator.id,
       })
       .select("id")
       .single();
@@ -66,7 +98,6 @@ export async function recordBarcodeScanAction(payload: {
     ? barcodeRow.products[0]
     : barcodeRow.products;
 
-  // Determine whether this product was expected
   let isExpected = true;
   if (payload.stage === "destination") {
     const [{ data: origRows }, { data: expRows }] = await Promise.all([
@@ -106,13 +137,36 @@ export async function recordBarcodeScanAction(payload: {
 
   const scanStatus = isExpected ? "matched" : "unexpected";
 
-  // Ensure load status transitions cleanly when scanning starts
-  if (payload.stage === "destination") {
+  if (payload.stage === "origin" && load.status === "draft") {
+    await supabase
+      .from("loads")
+      .update({ status: "origin_checking" })
+      .eq("id", payload.load_id)
+      .eq("status", "draft");
+
+    await recordLoadAudit(supabase, {
+      load_id: payload.load_id,
+      actor_id: operator.id,
+      actor_name: operator.full_name,
+      event_type: "scan_started",
+      description: "Bipagem na Origem iniciada",
+    });
+  }
+
+  if (payload.stage === "destination" && load.status === "in_transit") {
     await supabase
       .from("loads")
       .update({ status: "dest_checking" })
       .eq("id", payload.load_id)
       .eq("status", "in_transit");
+
+    await recordLoadAudit(supabase, {
+      load_id: payload.load_id,
+      actor_id: operator.id,
+      actor_name: operator.full_name,
+      event_type: "dest_started",
+      description: "Conferência de descarga no Destino iniciada",
+    });
   }
 
   const { data: evt, error: insertError } = await supabase
@@ -126,7 +180,7 @@ export async function recordBarcodeScanAction(payload: {
       qty: 1,
       scan_mode: "box",
       status: scanStatus,
-      scanned_by: user.id,
+      scanned_by: operator.id,
     })
     .select("id")
     .single();
@@ -157,19 +211,38 @@ export async function recordOriginBatchAction(payload: {
   qty: number;
 }) {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { error: "Usuário não autenticado." };
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
   }
 
-  if (!payload.product_id || payload.qty <= 0 || !payload.pallet_code.trim()) {
-    return { error: "Informe o palete, o produto e uma quantidade válida." };
+  const { load, error: stateErr } = await getLoadForScan(
+    supabase,
+    payload.load_id,
+    "origin"
+  );
+  if (!load) {
+    return { error: stateErr ?? "Carga bloqueada para lançamento na origem." };
+  }
+
+  const qtyCheck = validatePositiveIntegerQty(payload.qty);
+  if (!payload.product_id || !payload.pallet_code.trim() || !qtyCheck.valid) {
+    return {
+      error: qtyCheck.valid
+        ? "Informe o palete e o produto."
+        : qtyCheck.error ?? "Quantidade inválida.",
+    };
   }
 
   const cleanPallet = payload.pallet_code.trim();
+
+  if (load.status === "draft") {
+    await supabase
+      .from("loads")
+      .update({ status: "origin_checking" })
+      .eq("id", payload.load_id)
+      .eq("status", "draft");
+  }
 
   const { error } = await supabase.from("scan_events").insert({
     load_id: payload.load_id,
@@ -177,10 +250,10 @@ export async function recordOriginBatchAction(payload: {
     product_id: payload.product_id,
     raw_barcode: `PALLET_LOTE:${cleanPallet}`,
     pallet_code: cleanPallet,
-    qty: Math.round(payload.qty),
+    qty: qtyCheck.value,
     scan_mode: "pallet_bulk",
     status: "matched",
-    scanned_by: user.id,
+    scanned_by: operator.id,
   });
 
   if (error) {
@@ -201,13 +274,41 @@ export async function linkUnknownBarcodeAndCountAction(payload: {
   raw_barcode: string;
 }) {
   const supabase = await createClient();
-  const barcode = payload.raw_barcode.trim();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
+  }
 
+  const { data: evtRow } = await supabase
+    .from("scan_events")
+    .select("stage")
+    .eq("id", payload.event_id)
+    .maybeSingle();
+
+  if (!evtRow) {
+    return { error: "Evento de bipagem não encontrado." };
+  }
+
+  const { error: stateErr } = await getLoadForScan(
+    supabase,
+    payload.load_id,
+    evtRow.stage as ScanStage
+  );
+  if (stateErr) {
+    return { error: stateErr };
+  }
+
+  const barcode = payload.raw_barcode.trim();
   const inferredType: BarcodeType = /^\d{14}$/.test(barcode)
     ? "dun14"
     : /^\d{13}$/.test(barcode)
     ? "ean13"
     : "other";
+
+  const bcValidation = validateBarcode(barcode, inferredType);
+  if (!bcValidation.valid) {
+    return { error: bcValidation.error ?? "Código de barras inválido." };
+  }
 
   const { error: linkError } = await supabase.from("product_barcodes").insert({
     product_id: payload.product_id,
@@ -233,11 +334,25 @@ export async function linkUnknownBarcodeAndCountAction(payload: {
     return { error: updateErr.message };
   }
 
+  // Flag product for supervisor review when linked on-the-fly during scan (3.6)
+  await supabase
+    .from("products")
+    .update({ pending_review: true })
+    .eq("id", payload.product_id);
+
   const { data: product } = await supabase
     .from("products")
     .select("id, client_sku, name")
     .eq("id", payload.product_id)
     .single();
+
+  await recordLoadAudit(supabase, {
+    load_id: payload.load_id,
+    actor_id: operator.id,
+    actor_name: operator.full_name,
+    event_type: "barcode_linked_in_scan",
+    description: `Código desconhecido ${barcode} vinculado a [${product?.client_sku ?? "-"}] ${product?.name ?? "Produto"} (marcado para revisão)`,
+  });
 
   revalidatePath(`/loads/${payload.load_id}/scan`);
   revalidatePath(`/loads/${payload.load_id}`);
@@ -256,12 +371,18 @@ export async function confirmBulkPalletAction(payload: {
   items: Array<{ product_id: string; remaining_qty: number }>;
 }) {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
+  }
 
-  if (!user) {
-    return { error: "Usuário não autenticado." };
+  const { load, error: stateErr } = await getLoadForScan(
+    supabase,
+    payload.load_id,
+    payload.stage
+  );
+  if (!load) {
+    return { error: stateErr ?? "Carga bloqueada para esta ação." };
   }
 
   const rows = payload.items
@@ -272,20 +393,36 @@ export async function confirmBulkPalletAction(payload: {
       product_id: item.product_id,
       raw_barcode: `PALLET:${payload.pallet_code}`,
       pallet_code: payload.pallet_code,
-      qty: item.remaining_qty,
+      qty: Math.round(item.remaining_qty),
       scan_mode: "pallet_bulk" as const,
       status: "matched" as const,
-      scanned_by: user.id,
+      scanned_by: operator.id,
     }));
 
   if (rows.length === 0) {
     return { success: true };
   }
 
+  if (payload.stage === "destination" && load.status === "in_transit") {
+    await supabase
+      .from("loads")
+      .update({ status: "dest_checking" })
+      .eq("id", payload.load_id)
+      .eq("status", "in_transit");
+  }
+
   const { error } = await supabase.from("scan_events").insert(rows);
   if (error) {
     return { error: error.message };
   }
+
+  await recordLoadAudit(supabase, {
+    load_id: payload.load_id,
+    actor_id: operator.id,
+    actor_name: operator.full_name,
+    event_type: "pallet_bulk_confirmed",
+    description: `Palete ${payload.pallet_code} confirmado na etapa ${payload.stage} (${rows.reduce((a, r) => a + r.qty, 0)} cx)`,
+  });
 
   revalidatePath(`/loads/${payload.load_id}/scan`);
   revalidatePath(`/loads/${payload.load_id}`);
@@ -300,16 +437,30 @@ export async function approveDestinationItemVisuallyAction(payload: {
   remaining_qty: number;
 }) {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
+  }
 
-  if (!user) {
-    return { error: "Usuário não autenticado." };
+  const { load, error: stateErr } = await getLoadForScan(
+    supabase,
+    payload.load_id,
+    "destination"
+  );
+  if (!load) {
+    return { error: stateErr ?? "Carga bloqueada para conferência no destino." };
   }
 
   if (payload.remaining_qty <= 0) {
     return { success: true };
+  }
+
+  if (load.status === "in_transit") {
+    await supabase
+      .from("loads")
+      .update({ status: "dest_checking" })
+      .eq("id", payload.load_id)
+      .eq("status", "in_transit");
   }
 
   const { error } = await supabase.from("scan_events").insert({
@@ -318,15 +469,23 @@ export async function approveDestinationItemVisuallyAction(payload: {
     product_id: payload.product_id,
     raw_barcode: "VISUAL_OK_ITEM",
     pallet_code: payload.pallet_code,
-    qty: payload.remaining_qty,
+    qty: Math.round(payload.remaining_qty),
     scan_mode: "visual_ok",
     status: "matched",
-    scanned_by: user.id,
+    scanned_by: operator.id,
   });
 
   if (error) {
     return { error: error.message };
   }
+
+  await recordLoadAudit(supabase, {
+    load_id: payload.load_id,
+    actor_id: operator.id,
+    actor_name: operator.full_name,
+    event_type: "visual_ok_checked",
+    description: `OK Visual registrado no destino (+${Math.round(payload.remaining_qty)} cx${payload.pallet_code ? ` no palete ${payload.pallet_code}` : ""})`,
+  });
 
   revalidatePath(`/loads/${payload.load_id}/scan`);
   revalidatePath(`/loads/${payload.load_id}`);
@@ -343,12 +502,18 @@ export async function approveEntireLoadVisuallyAction(payload: {
   }>;
 }) {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
+  }
 
-  if (!user) {
-    return { error: "Usuário não autenticado." };
+  const { load, error: stateErr } = await getLoadForScan(
+    supabase,
+    payload.load_id,
+    "destination"
+  );
+  if (!load) {
+    return { error: stateErr ?? "Carga bloqueada para conclusão no destino." };
   }
 
   const rows = payload.items
@@ -359,10 +524,10 @@ export async function approveEntireLoadVisuallyAction(payload: {
       product_id: item.product_id,
       raw_barcode: "VISUAL_OK_CARGA_COMPLETA",
       pallet_code: item.pallet_code,
-      qty: item.remaining_qty,
+      qty: Math.round(item.remaining_qty),
       scan_mode: "visual_ok" as const,
       status: "matched" as const,
-      scanned_by: user.id,
+      scanned_by: operator.id,
     }));
 
   if (rows.length > 0) {
@@ -391,6 +556,14 @@ export async function approveEntireLoadVisuallyAction(payload: {
     return { error: loadErr.message };
   }
 
+  await recordLoadAudit(supabase, {
+    load_id: payload.load_id,
+    actor_id: operator.id,
+    actor_name: operator.full_name,
+    event_type: "dest_completed",
+    description: `Carga concluída no Destino via OK Visual (${rows.reduce((a, r) => a + r.qty, 0)} cx confirmadas visualmente)`,
+  });
+
   revalidatePath(`/loads/${payload.load_id}`);
   revalidatePath("/dashboard");
   redirect(`/loads/${payload.load_id}`);
@@ -398,6 +571,35 @@ export async function approveEntireLoadVisuallyAction(payload: {
 
 export async function revertScanEventAction(loadId: string, eventId: string) {
   const supabase = await createClient();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
+  }
+
+  const { data: evt } = await supabase
+    .from("scan_events")
+    .select("id, stage, raw_barcode, qty, status")
+    .eq("id", eventId)
+    .eq("load_id", loadId)
+    .maybeSingle();
+
+  if (!evt) {
+    return { error: "Leitura não encontrada para desfazer." };
+  }
+
+  if (evt.status === "reverted") {
+    return { error: "Esta leitura já foi desfeita." };
+  }
+
+  const { error: stateErr } = await getLoadForScan(
+    supabase,
+    loadId,
+    evt.stage as ScanStage
+  );
+  if (stateErr) {
+    return { error: stateErr };
+  }
+
   const { error } = await supabase
     .from("scan_events")
     .update({ status: "reverted" })
@@ -407,8 +609,70 @@ export async function revertScanEventAction(loadId: string, eventId: string) {
     return { error: error.message };
   }
 
+  await recordLoadAudit(supabase, {
+    load_id: loadId,
+    actor_id: operator.id,
+    actor_name: operator.full_name,
+    event_type: "scan_reverted",
+    description: `Leitura desfeita (${evt.raw_barcode}, ${evt.qty} cx na etapa ${evt.stage})`,
+  });
+
   revalidatePath(`/loads/${loadId}/scan`);
   revalidatePath(`/loads/${loadId}`);
   revalidatePath("/dashboard");
+  return { success: true };
+}
+
+export async function savePalletSealAction(
+  loadId: string,
+  palletCode: string,
+  sealNumber: string
+) {
+  const supabase = await createClient();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
+  }
+
+  const { load, error: stateErr } = await getLoadForScan(
+    supabase,
+    loadId,
+    "origin"
+  );
+  if (!load) {
+    return { error: stateErr ?? "Carga bloqueada para alterar lacre." };
+  }
+
+  const currentSeals =
+    (load.pallet_seals as Record<string, string> | null) ?? {};
+  const updatedSeals = { ...currentSeals };
+  const cleanSeal = sealNumber.trim();
+  if (cleanSeal) {
+    updatedSeals[palletCode] = cleanSeal;
+  } else {
+    delete updatedSeals[palletCode];
+  }
+
+  const { error } = await supabase
+    .from("loads")
+    .update({ pallet_seals: updatedSeals })
+    .eq("id", loadId);
+
+  if (error) {
+    return { error: error.message };
+  }
+
+  await recordLoadAudit(supabase, {
+    load_id: loadId,
+    actor_id: operator.id,
+    actor_name: operator.full_name,
+    event_type: "pallet_seal_updated",
+    description: cleanSeal
+      ? `Lacre ${cleanSeal} registrado no palete ${palletCode}`
+      : `Lacre removido do palete ${palletCode}`,
+  });
+
+  revalidatePath(`/loads/${loadId}/scan`);
+  revalidatePath(`/loads/${loadId}`);
   return { success: true };
 }
