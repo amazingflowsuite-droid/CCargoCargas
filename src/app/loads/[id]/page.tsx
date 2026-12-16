@@ -78,7 +78,7 @@ export default async function LoadDetailPage({
     supabase
       .from("loads")
       .select(
-        "id, client_id, load_code, origin_name, destination_name, vehicle_plate, driver_name, status, manifest_photo_url, dispatched_at, received_at, cancelled_at, cancel_reason, paper_checked_at, paper_shortcut_used, pallet_seals, created_at, clients(name, code)"
+        "id, client_id, load_code, origin_name, destination_name, vehicle_plate, driver_name, status, manifest_photo_url, dispatched_at, received_at, cancelled_at, cancel_reason, paper_checked_at, paper_shortcut_used, pallet_seals, origin_notes, receiving_notes, created_at, clients(name, code)"
       )
       .eq("id", id)
       .single(),
@@ -721,6 +721,25 @@ export default async function LoadDetailPage({
               })
             )}
           </div>
+        </section>
+      )}
+
+      {/* Observações registradas na Coleta e na Descarga (US-V2-05) */}
+      {(load.origin_notes || load.receiving_notes) && (
+        <section className="bg-[#FAFAF9] border border-[#E7E5E4] rounded-lg p-4 space-y-2 text-xs">
+          <h2 className="font-bold uppercase tracking-wider text-[#57534E]">
+            Observações Registradas
+          </h2>
+          {load.origin_notes && (
+            <p className="text-[#1C1917]">
+              <strong>Coleta (Origem):</strong> {load.origin_notes}
+            </p>
+          )}
+          {load.receiving_notes && (
+            <p className="text-[#1C1917]">
+              <strong>Descarga (Destino):</strong> {load.receiving_notes}
+            </p>
+          )}
         </section>
       )}
 

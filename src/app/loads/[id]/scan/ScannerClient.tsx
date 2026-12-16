@@ -105,6 +105,7 @@ export function ScannerClient({
   items,
   existingPallets,
   catalogProducts,
+  isSupervisor = false,
 }: {
   loadId: string;
   clientId: string;
@@ -114,11 +115,15 @@ export function ScannerClient({
   items: StageScanSummaryItem[];
   existingPallets: string[];
   catalogProducts: CatalogProductOption[];
+  isSupervisor?: boolean;
 }) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const feedbackRef = useRef<HTMLDivElement>(null);
   const lastCameraScanRef = useRef<{ code: string; at: number } | null>(null);
+  const scanQueueRef = useRef<Array<{ code: string; fromCamera: boolean }>>([]);
+  const isProcessingQueueRef = useRef(false);
+  const [queuePendingCount, setQueuePendingCount] = useState(0);
   const [activePallet, setActivePallet] = useState<string>(
     existingPallets[existingPallets.length - 1] ?? "P-01"
   );
@@ -351,12 +356,54 @@ export function ScannerClient({
     setBusy(false);
   };
 
+  const enqueueScan = useCallback(
+    (rawCode: string, fromCamera = false) => {
+      const code = rawCode.trim();
+      if (!code) return;
+
+      if (fromCamera) {
+        const now = Date.now();
+        if (
+          lastCameraScanRef.current &&
+          lastCameraScanRef.current.code === code &&
+          now - lastCameraScanRef.current.at < 1200
+        ) {
+          return;
+        }
+        lastCameraScanRef.current = { code, at: now };
+      }
+
+      scanQueueRef.current.push({ code, fromCamera });
+      setQueuePendingCount(scanQueueRef.current.length);
+
+      if (isProcessingQueueRef.current) return;
+      isProcessingQueueRef.current = true;
+
+      (async () => {
+        let shouldRefresh = false;
+        while (scanQueueRef.current.length > 0) {
+          const next = scanQueueRef.current.shift()!;
+          setQueuePendingCount(scanQueueRef.current.length);
+          await processBarcode(next.code, false);
+          shouldRefresh = true;
+        }
+        isProcessingQueueRef.current = false;
+        setQueuePendingCount(0);
+        if (shouldRefresh) {
+          router.refresh();
+        }
+      })();
+    },
+    [processBarcode, router]
+  );
+
   const handleScanSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const code = barcodeInput.trim();
-    if (!code || busy) return;
+    if (!code) return;
     setBarcodeInput("");
-    await processBarcode(code, false);
+    enqueueScan(code, false);
+    inputRef.current?.focus();
   };
 
   const handleOriginBatchSubmit = async (e: React.FormEvent) => {
@@ -467,13 +514,20 @@ export function ScannerClient({
 
     if (palletItems.length === 0) return;
     setBusy(true);
-    await confirmBulkPalletAction({
+    setScanError(null);
+    const res = await confirmBulkPalletAction({
       load_id: loadId,
       stage,
       pallet_code: palletCode,
       items: palletItems,
     });
-    playBeep("ok");
+    if (res && "error" in res && res.error) {
+      setScanError(res.error);
+    } else {
+      playBeep("ok");
+      setToastMsg(`Palete ${palletCode} confirmado com sucesso!`);
+      router.refresh();
+    }
     setBusy(false);
     inputRef.current?.focus();
   };
@@ -482,13 +536,22 @@ export function ScannerClient({
     const remaining = Math.max(0, item.expected_qty - item.scanned_qty);
     if (remaining <= 0) return;
     setBusy(true);
-    await approveDestinationItemVisuallyAction({
+    setScanError(null);
+    const res = await approveDestinationItemVisuallyAction({
       load_id: loadId,
       product_id: item.product_id,
       pallet_code: item.pallet_code,
       remaining_qty: remaining,
     });
-    playBeep("ok");
+    if (res && "error" in res && res.error) {
+      setScanError(res.error);
+    } else {
+      playBeep("ok");
+      setToastMsg(
+        `OK Visual registrado (+${remaining} cx de ${item.product_name}).`
+      );
+      router.refresh();
+    }
     setBusy(false);
     inputRef.current?.focus();
   };
@@ -709,13 +772,69 @@ export function ScannerClient({
       {/* Camera Fallback (US-08) */}
       {cameraOpen && (
         <CameraBarcodeScanner
-          onDetected={(code) => processBarcode(code, true)}
+          onDetected={(code) => enqueueScan(code, true)}
           onClose={() => {
             setCameraOpen(false);
             setTimeout(() => inputRef.current?.focus(), 50);
           }}
         />
       )}
+
+      {/* Placar de Alta Visibilidade para Operador (Seção 8.2) */}
+      <div className="bg-[#0F172A] text-white rounded-lg p-4 shadow-subtle space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div>
+            <p className="text-[11px] uppercase tracking-wider text-[#99F6E4] font-bold">
+              {stage === "origin"
+                ? `Palete ${activePallet} • Coleta`
+                : "Conferência de Chegada"}
+            </p>
+            <p className="text-xl sm:text-2xl font-mono font-bold mt-0.5">
+              {totalScannedBoxes}
+              {totalExpectedBoxes > 0
+                ? ` de ${totalExpectedBoxes} caixas`
+                : " caixas bipadas"}
+            </p>
+            {totalExpectedBoxes > 0 && (
+              <p className="text-xs font-semibold text-[#FDE68A]">
+                {totalExpectedBoxes - totalScannedBoxes > 0
+                  ? `Faltam ${totalExpectedBoxes - totalScannedBoxes} caixas`
+                  : totalExpectedBoxes === totalScannedBoxes
+                  ? "Quantidade completa!"
+                  : `Sobrou ${totalScannedBoxes - totalExpectedBoxes} caixa(s)`}
+              </p>
+            )}
+          </div>
+          {queuePendingCount > 0 && (
+            <span className="px-2.5 py-1 rounded bg-[#0D9488] text-xs font-semibold">
+              Sincronizando {queuePendingCount}...
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={!feedback?.eventId || busy}
+            onClick={handleUndo}
+            className="min-h-[48px] inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white text-xs sm:text-sm font-bold rounded-md border border-white/20"
+          >
+            <Undo2 className="w-4 h-4" />
+            Desfazer última
+          </button>
+          <Link
+            href={
+              stage === "origin"
+                ? `/loads/${loadId}?conferencia=papel`
+                : `/loads/${loadId}`
+            }
+            className="min-h-[48px] inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs sm:text-sm font-bold rounded-md"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            Finalizar carga
+          </Link>
+        </div>
+      </div>
 
       {/* HID Scanner Input */}
       <form
@@ -765,7 +884,6 @@ export function ScannerClient({
           />
           <button
             type="submit"
-            disabled={busy}
             className="px-5 py-3 bg-[#0D9488] hover:bg-[#0F766E] text-white font-semibold text-sm rounded-md"
           >
             Bipar
@@ -882,7 +1000,7 @@ export function ScannerClient({
                       }`
                     : feedback.status === "unexpected"
                     ? "Produto não constava na lista (+1 Sobra)"
-                    : "Código não reconhecido no catálogo"}
+                    : "Esta caixa não está na lista desta carga."}
                 </span>
               </div>
               {feedback.productName && (
@@ -910,7 +1028,32 @@ export function ScannerClient({
             )}
           </div>
 
+          {feedback.status === "unknown_barcode" && !isSupervisor && (
+            <div className="pt-2 border-t border-[#FECACA] grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleUndo}
+                className="min-h-[48px] px-3 py-2 bg-white border-2 border-[#B91C1C] text-[#B91C1C] text-xs sm:text-sm font-bold rounded-md"
+              >
+                Separar a caixa
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setToastMsg(
+                    `Aviso: separe a caixa ${feedback.rawBarcode} e chame o supervisor para conferência.`
+                  )
+                }
+                className="min-h-[48px] px-3 py-2 bg-[#0F172A] text-white text-xs sm:text-sm font-bold rounded-md"
+              >
+                Chamar o supervisor
+              </button>
+            </div>
+          )}
+
           {feedback.status === "unknown_barcode" &&
+            isSupervisor &&
             feedback.eventId &&
             catalogProducts.length > 0 && (
               <div className="pt-2 border-t border-[#FECACA] flex flex-col sm:flex-row gap-2">

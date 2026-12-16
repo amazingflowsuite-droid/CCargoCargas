@@ -7,7 +7,11 @@ import {
   type ScanEventRecord,
 } from "@/lib/reconciliation";
 import type { LoadStatus, ScanMode, ScanStage } from "@/lib/types";
-import { canScanStage, LOAD_STATUS_LABELS } from "@/lib/load-state-machine";
+import {
+  canScanStage,
+  isSupervisorRole,
+  LOAD_STATUS_LABELS,
+} from "@/lib/load-state-machine";
 import { ArrowLeft, FileSpreadsheet, Lock } from "lucide-react";
 import { ScannerClient } from "./ScannerClient";
 
@@ -32,7 +36,11 @@ export default async function LoadScanPage({
   }
 
   const [{ data: profile }, { data: load }] = await Promise.all([
-    supabase.from("profiles").select("full_name").eq("id", user.id).single(),
+    supabase
+      .from("profiles")
+      .select("full_name, role")
+      .eq("id", user.id)
+      .single(),
     supabase
       .from("loads")
       .select(
@@ -199,6 +207,7 @@ export default async function LoadScanPage({
         items={items}
         existingPallets={existingPallets}
         catalogProducts={clientProducts ?? []}
+        isSupervisor={isSupervisorRole(profile?.role)}
       />
     </div>
   );

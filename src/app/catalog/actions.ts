@@ -247,7 +247,14 @@ export async function approveProductReviewAction(productId: string) {
 
 export async function updateOperatorApprovalAction(
   profileId: string,
-  decision: "approve" | "reject" | "promote_supervisor" | "set_operator"
+  decision:
+    | "approve"
+    | "reject"
+    | "promote_supervisor"
+    | "set_operator_origin"
+    | "set_operator_dest"
+    | "set_operator",
+  clientId?: string | null
 ) {
   const supabase = await createClient();
   const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
@@ -258,14 +265,20 @@ export async function updateOperatorApprovalAction(
     };
   }
 
-  const patch =
+  const patch: Record<string, unknown> =
     decision === "approve"
       ? { active: true, approval_status: "approved" }
       : decision === "reject"
       ? { active: false, approval_status: "rejected" }
       : decision === "promote_supervisor"
-      ? { role: "supervisor" }
+      ? { role: "supervisor", client_id: null }
+      : decision === "set_operator_dest"
+      ? { role: "conferente_destino", client_id: null }
       : { role: "conferente_origem" };
+
+  if (clientId !== undefined) {
+    patch.client_id = clientId || null;
+  }
 
   const { error } = await supabase
     .from("profiles")

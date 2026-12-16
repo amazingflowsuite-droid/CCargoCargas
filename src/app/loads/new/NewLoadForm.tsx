@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import {
   createLoadAction,
@@ -18,7 +18,6 @@ import {
   Trash2,
   ScanBarcode,
   Sparkles,
-  ChevronDown,
 } from "lucide-react";
 
 interface ClientOption {
@@ -49,20 +48,27 @@ interface UnmatchedOcrItem {
 export function NewLoadForm({
   clients,
   products: initialProducts,
+  boundClientId = null,
 }: {
   clients: ClientOption[];
   products: ProductOption[];
+  boundClientId?: string | null;
 }) {
+  const DRAFT_KEY = "ccargo_new_load_draft_v1";
+  const initialClient =
+    clients.find((c) => c.id === boundClientId) ?? clients[0];
+
   const [products, setProducts] = useState<ProductOption[]>(initialProducts);
-  const [clientId, setClientId] = useState(clients[0]?.id ?? "");
+  const [clientId, setClientId] = useState(initialClient?.id ?? "");
   const [loadCode, setLoadCode] = useState("");
   const [originName, setOriginName] = useState(
-    clients[0] ? `Doca ${clients[0].name}` : ""
+    initialClient ? `Doca ${initialClient.name}` : ""
   );
   const [destinationName, setDestinationName] = useState("CD CCargo");
   const [vehiclePlate, setVehiclePlate] = useState("");
   const [driverName, setDriverName] = useState("");
   const [manifestPhotoUrl, setManifestPhotoUrl] = useState<string | null>(null);
+  const [draftRestored, setDraftRestored] = useState(false);
 
   const [items, setItems] = useState<DraftItem[]>([]);
   const [unmatchedOcr, setUnmatchedOcr] = useState<UnmatchedOcrItem[]>([]);
@@ -82,6 +88,61 @@ export function NewLoadForm({
   const [error, setError] = useState<string | null>(null);
 
   const clientProducts = products.filter((p) => p.client_id === clientId);
+
+  // Restore saved draft from localStorage (US-V2-09 / Seção 4)
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (!boundClientId && saved.clientId) setClientId(saved.clientId);
+      if (saved.loadCode) setLoadCode(saved.loadCode);
+      if (saved.originName) setOriginName(saved.originName);
+      if (saved.destinationName) setDestinationName(saved.destinationName);
+      if (saved.vehiclePlate) setVehiclePlate(saved.vehiclePlate);
+      if (saved.driverName) setDriverName(saved.driverName);
+      if (Array.isArray(saved.items) && saved.items.length > 0) {
+        setItems(saved.items);
+      }
+      setDraftRestored(true);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [boundClientId]);
+
+  useEffect(() => {
+    try {
+      if (loadCode || vehiclePlate || driverName || items.length > 0) {
+        localStorage.setItem(
+          DRAFT_KEY,
+          JSON.stringify({
+            clientId,
+            loadCode,
+            originName,
+            destinationName,
+            vehiclePlate,
+            driverName,
+            items,
+          })
+        );
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [clientId, loadCode, originName, destinationName, vehiclePlate, driverName, items]);
+
+  const clearDraft = () => {
+    try {
+      localStorage.removeItem(DRAFT_KEY);
+    } catch {
+      // Ignore
+    }
+    setLoadCode("");
+    setVehiclePlate("");
+    setDriverName("");
+    setItems([]);
+    setDraftRestored(false);
+  };
 
   const handleClientChange = (newId: string) => {
     setClientId(newId);
@@ -308,11 +369,29 @@ export function NewLoadForm({
     if (res?.error) {
       setError(res.error);
       setSubmitting(false);
+    } else {
+      try {
+        localStorage.removeItem(DRAFT_KEY);
+      } catch {
+        // Ignore
+      }
     }
   };
 
   return (
     <div className="space-y-5">
+      {draftRestored && (
+        <div className="p-3 rounded-md bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4] text-xs flex items-center justify-between gap-2">
+          <span>Rascunho anterior recuperado automaticamente.</span>
+          <button
+            type="button"
+            onClick={clearDraft}
+            className="underline font-semibold"
+          >
+            Limpar rascunho
+          </button>
+        </div>
+      )}
       {error && (
         <div
           role="alert"
@@ -359,8 +438,9 @@ export function NewLoadForm({
             </label>
             <select
               value={clientId}
+              disabled={Boolean(boundClientId)}
               onChange={(e) => handleClientChange(e.target.value)}
-              className="w-full px-3 py-2.5 border border-[#D6D3D1] rounded-md text-sm bg-[#FAFAF9] focus:bg-white focus-ring"
+              className="w-full px-3 py-2.5 border border-[#D6D3D1] rounded-md text-sm bg-[#FAFAF9] focus:bg-white focus-ring disabled:opacity-75"
             >
               {clients.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -439,25 +519,29 @@ export function NewLoadForm({
             )}
             Iniciar Bipagem dos Paletes e Caixas Agora
           </button>
-          <p className="text-[11px] text-center text-[#78716C] mt-2">
-            Não precisa digitar produtos antes: bipe tudo o que entrar no caminhão e confira o relatório com o papel no final.
+          <p className="text-[11px] text-center text-[#57534E] mt-2">
+            Informe abaixo quantas caixas o papel diz antes de iniciar, ou registre na conferência final com o papel.
           </p>
         </div>
       </section>
 
-      {/* ATALHO OPCIONAL RECOLHIDO: FOTO DA PALLET LIST OU PRÉ-LISTA */}
-      <details className="bg-white border border-[#E7E5E4] rounded-lg p-4 shadow-subtle group">
-        <summary className="list-none cursor-pointer flex items-center justify-between text-xs font-semibold text-[#57534E]">
-          <span>
-            Opcional: Já tenho a folha antes de carregar (Anexar foto OCR ou pré-cadastrar itens)
-          </span>
-          <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" />
-        </summary>
+      {/* QUANTIDADE ESPERADA NO PAPEL / NOTA (VISÍVEL NO FLUXO PRINCIPAL — US-V2-01 & 8.3) */}
+      <section className="bg-white border-2 border-[#0D9488]/40 rounded-lg p-5 shadow-subtle space-y-4">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div>
+            <h2 className="text-sm font-bold text-[#1C1917]">
+              Quantas caixas o papel diz? (Lista esperada da nota)
+            </h2>
+            <p className="text-xs text-[#57534E]">
+              Essas quantidades ficam travadas como referência para apontar qualquer falta ou sobra na coleta.
+            </p>
+          </div>
+        </div>
 
-        <div className="pt-4 mt-4 border-t border-[#E7E5E4] space-y-4">
+        <div className="pt-2 border-t border-[#E7E5E4] space-y-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-xs text-[#57534E]">
-              Fotografe a Pallet List para pré-carregar os itens esperados:
+              Fotografe a lista de paletes para pré-carregar os itens esperados:
             </span>
             <label className="inline-flex items-center gap-2 px-3 py-2 bg-[#F5F5F4] hover:bg-[#EFEDEB] border border-[#D6D3D1] rounded-md text-xs font-semibold cursor-pointer">
               {ocrLoading ? (
@@ -584,7 +668,7 @@ export function NewLoadForm({
             </div>
           )}
         </div>
-      </details>
+      </section>
     </div>
   );
 }

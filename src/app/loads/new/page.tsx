@@ -14,6 +14,19 @@ export default async function NewLoadPage() {
     redirect("/login");
   }
 
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("role, client_id")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  if (profile?.role === "conferente_destino") {
+    redirect("/dashboard");
+  }
+
+  const boundClientId =
+    profile?.role === "conferente_origem" ? profile.client_id ?? null : null;
+
   const [{ data: clients }, { data: products }] = await Promise.all([
     supabase
       .from("clients")
@@ -23,6 +36,7 @@ export default async function NewLoadPage() {
     supabase
       .from("products")
       .select("id, client_id, client_sku, name")
+      .eq("active", true)
       .order("name"),
   ]);
 
@@ -61,7 +75,11 @@ export default async function NewLoadPage() {
           </Link>
         </div>
       ) : (
-        <NewLoadForm clients={clients} products={products ?? []} />
+        <NewLoadForm
+          clients={clients}
+          products={products ?? []}
+          boundClientId={boundClientId}
+        />
       )}
     </div>
   );

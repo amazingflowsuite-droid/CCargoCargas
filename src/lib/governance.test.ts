@@ -16,6 +16,7 @@ import {
   validatePositiveIntegerQty,
   validateVehiclePlate,
 } from "./validations.ts";
+import { reconcileLoad } from "./reconciliation.ts";
 
 describe("Load state machine (3.1)", () => {
   it("blocks destination scanning before origin is released", () => {
@@ -128,5 +129,82 @@ describe("Input validations (3.7 & 3.4)", () => {
       translateAuthError("User already registered"),
       /Se este e-mail ainda não tiver conta/i
     );
+    assert.match(
+      translateAuthError("email rate limit exceeded"),
+      /Muitas tentativas/i
+    );
+  });
+});
+
+describe("Three-way reconciliation immutability (US-V2-01)", () => {
+  it("reports origin shortage (-1) when expected is 10 and origin is 9, even if destination is 9", () => {
+    const rec = reconcileLoad(
+      [
+        {
+          product_id: "p1",
+          client_sku: "SKU-1",
+          product_name: "Produto A",
+          pallet_code: "P-01",
+          expected_qty: 10,
+        },
+      ],
+      [
+        {
+          product_id: "p1",
+          stage: "origin",
+          pallet_code: "P-01",
+          qty: 9,
+          status: "matched",
+        },
+        {
+          product_id: "p1",
+          stage: "destination",
+          pallet_code: "P-01",
+          qty: 9,
+          status: "matched",
+        },
+      ]
+    );
+
+    assert.equal(rec.rows[0].expected_qty, 10);
+    assert.equal(rec.rows[0].origin_qty, 9);
+    assert.equal(rec.rows[0].destination_qty, 9);
+    assert.equal(rec.rows[0].origin_diff, -1);
+    assert.equal(rec.originDivergences.length, 1);
+    assert.equal(rec.originDivergences[0].diff_qty, -1);
+  });
+
+  it("reports transport shortage (-1) when expected is 10, origin is 10, destination is 9", () => {
+    const rec = reconcileLoad(
+      [
+        {
+          product_id: "p1",
+          client_sku: "SKU-1",
+          product_name: "Produto A",
+          pallet_code: "P-01",
+          expected_qty: 10,
+        },
+      ],
+      [
+        {
+          product_id: "p1",
+          stage: "origin",
+          pallet_code: "P-01",
+          qty: 10,
+          status: "matched",
+        },
+        {
+          product_id: "p1",
+          stage: "destination",
+          pallet_code: "P-01",
+          qty: 9,
+          status: "matched",
+        },
+      ]
+    );
+
+    assert.equal(rec.originDivergences.length, 0);
+    assert.equal(rec.destinationDivergences.length, 1);
+    assert.equal(rec.destinationDivergences[0].diff_qty, -1);
   });
 });

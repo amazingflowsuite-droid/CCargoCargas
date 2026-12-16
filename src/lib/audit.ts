@@ -7,6 +7,7 @@ export interface AuthenticatedOperator {
   role: string;
   active: boolean;
   approval_status: string;
+  client_id: string | null;
 }
 
 export async function getAuthenticatedOperator(
@@ -22,7 +23,7 @@ export async function getAuthenticatedOperator(
 
   const { data: profile } = await supabase
     .from("profiles")
-    .select("full_name, role, active, approval_status")
+    .select("full_name, role, active, approval_status, client_id")
     .eq("id", user.id)
     .maybeSingle();
 
@@ -49,6 +50,7 @@ export async function getAuthenticatedOperator(
       role: profile.role,
       active: profile.active,
       approval_status: profile.approval_status,
+      client_id: profile.client_id ?? null,
     },
   };
 }

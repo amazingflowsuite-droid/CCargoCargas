@@ -132,12 +132,14 @@ export async function submitOriginPaperComparisonAction(payload: {
     (i) => Boolean(i.product_id) && i.paper_qty >= 0
   );
 
-  if (validPaperItems.length > 0) {
-    await supabase
-      .from("load_expected_items")
-      .delete()
-      .eq("load_id", payload.load_id);
+  // US-V2-01: Expected quantities (paper/manifest) are IMMUTABLE once registered.
+  // Never delete or overwrite existing load_expected_items during origin release.
+  const { count: existingExpectedCount } = await supabase
+    .from("load_expected_items")
+    .select("id", { count: "exact", head: true })
+    .eq("load_id", payload.load_id);
 
+  if ((existingExpectedCount ?? 0) === 0 && validPaperItems.length > 0) {
     const rowsToInsert = validPaperItems
       .filter((i) => i.paper_qty > 0)
       .map((item) => ({
@@ -159,6 +161,12 @@ export async function submitOriginPaperComparisonAction(payload: {
   }
 
   const reconciliation = await loadReconciliationInputs(payload.load_id);
+  if (!reconciliation.hasExpectedList && reconciliation.totalOriginBoxes > 0) {
+    return {
+      error:
+        "Informe a quantidade esperada do papel/nota antes de liberar a carga.",
+    };
+  }
   const hasOriginDiffs =
     reconciliation.hasExpectedList &&
     reconciliation.originDivergences.length > 0;
@@ -212,6 +220,7 @@ export async function submitOriginPaperComparisonAction(payload: {
       paper_checked_at: now,
       paper_checked_by: operator.id,
       paper_shortcut_used: Boolean(payload.used_shortcut),
+      origin_notes: payload.reason.trim() || null,
     })
     .eq("id", payload.load_id);
 
@@ -327,6 +336,7 @@ export async function finalizeReceivingAction(
     .update({
       status: finalStatus,
       received_at: new Date().toISOString(),
+      receiving_notes: reason.trim() || options?.empty_reason?.trim() || null,
     })
     .eq("id", loadId);
 

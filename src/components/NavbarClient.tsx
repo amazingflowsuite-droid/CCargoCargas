@@ -37,6 +37,7 @@ export const NavbarClient: React.FC<NavbarClientProps> = ({
   const router = useRouter();
   const isAuthenticated = Boolean(userEmail);
   const isSupervisor = role === "admin" || role === "supervisor";
+  const isDestOperator = role === "conferente_destino";
 
   async function handleLogout() {
     const supabase = createClient();
@@ -86,7 +87,7 @@ export const NavbarClient: React.FC<NavbarClientProps> = ({
                 className={navLinkClass("/dashboard")}
               >
                 <LayoutDashboard className="w-4 h-4 text-[#78716C] shrink-0" />
-                <span className="hidden md:inline">Operação</span>
+                <span className="text-[11px] sm:text-sm">Início</span>
               </Link>
 
               <Link
@@ -96,18 +97,20 @@ export const NavbarClient: React.FC<NavbarClientProps> = ({
                 className={navLinkClass("/lookup")}
               >
                 <SearchCode className="w-4 h-4 text-[#0D9488] shrink-0" />
-                <span className="hidden sm:inline">Achar Caixa</span>
+                <span className="text-[11px] sm:text-sm">Buscar</span>
               </Link>
 
-              <Link
-                href="/catalog"
-                title="Catálogo De-Para e Equipe"
-                aria-label="Catálogo De-Para"
-                className={navLinkClass("/catalog")}
-              >
-                <Tags className="w-4 h-4 text-[#78716C] shrink-0" />
-                <span className="hidden lg:inline">Catálogo</span>
-              </Link>
+              {isSupervisor && (
+                <Link
+                  href="/catalog"
+                  title="Catálogo e Equipe"
+                  aria-label="Catálogo e Equipe"
+                  className={navLinkClass("/catalog")}
+                >
+                  <Tags className="w-4 h-4 text-[#78716C] shrink-0" />
+                  <span className="text-[11px] sm:text-sm">Catálogo</span>
+                </Link>
+              )}
             </nav>
 
             <div className="flex items-center gap-1.5 pl-2 border-l border-[#E7E5E4]">
@@ -145,13 +148,15 @@ export const NavbarClient: React.FC<NavbarClientProps> = ({
               </button>
             </div>
 
-            <Link
-              href="/loads/new"
-              className="flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0F172A] hover:bg-[#1E293B] rounded-md shadow-sm transition-all focus-ring whitespace-nowrap"
-            >
-              <PackagePlus className="w-4 h-4 text-[#0D9488]" />
-              <span className="hidden xs:inline sm:inline">Nova Coleta</span>
-            </Link>
+            {!isDestOperator && (
+              <Link
+                href="/loads/new"
+                className="flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0F172A] hover:bg-[#1E293B] rounded-md shadow-sm transition-all focus-ring whitespace-nowrap"
+              >
+                <PackagePlus className="w-4 h-4 text-[#0D9488]" />
+                <span>Coleta</span>
+              </Link>
+            )}
           </div>
         ) : null}
       </div>

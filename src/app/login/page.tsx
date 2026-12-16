@@ -56,6 +56,8 @@ function LoginFormContent() {
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
+    setPassword("");
+    setConfirmPassword("");
     setError(null);
     setMessage(null);
     const params = new URLSearchParams(searchParams.toString());

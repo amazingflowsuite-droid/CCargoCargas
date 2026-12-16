@@ -29,6 +29,9 @@ export default async function CatalogPage() {
     .maybeSingle();
 
   const isSupervisor = isSupervisorRole(myProfile?.role);
+  if (!isSupervisor) {
+    redirect("/dashboard");
+  }
 
   const [{ data: clients }, { data: products }, { data: profiles }] =
     await Promise.all([

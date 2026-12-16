@@ -98,11 +98,17 @@ export async function createLoadAction(payload: {
     return { error: authErr ?? "Usuário não autenticado." };
   }
 
+  // US-V2-08: Origin operator bound to a client can only create loads for that client
+  const effectiveClientId =
+    operator.role === "conferente_origem" && operator.client_id
+      ? operator.client_id
+      : payload.client_id;
+
   const loadCode = payload.load_code.trim();
   const originName = payload.origin_name.trim();
   const destinationName = payload.destination_name.trim();
 
-  if (!payload.client_id || !loadCode || !originName || !destinationName) {
+  if (!effectiveClientId || !loadCode || !originName || !destinationName) {
     return {
       error: "Preencha cliente, número da carga, origem e destino.",
     };
@@ -127,7 +133,7 @@ export async function createLoadAction(payload: {
     const { data: existing } = await supabase
       .from("loads")
       .select("id, load_code, status, created_at")
-      .eq("client_id", payload.client_id)
+      .eq("client_id", effectiveClientId)
       .ilike("load_code", loadCode)
       .neq("status", "cancelled")
       .limit(1)
@@ -149,7 +155,7 @@ export async function createLoadAction(payload: {
   const { data: load, error: loadError } = await supabase
     .from("loads")
     .insert({
-      client_id: payload.client_id,
+      client_id: effectiveClientId,
       load_code: loadCode,
       origin_name: originName,
       destination_name: destinationName,

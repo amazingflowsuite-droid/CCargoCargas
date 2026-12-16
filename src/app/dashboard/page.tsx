@@ -63,7 +63,7 @@ export default async function DashboardPage({
 
   const { data: profile } = await supabase
     .from("profiles")
-    .select("full_name, role, active, approval_status")
+    .select("full_name, role, active, approval_status, client_id, clients(code, name)")
     .eq("id", user.id)
     .maybeSingle();
 
@@ -89,6 +89,14 @@ export default async function DashboardPage({
     );
   }
 
+  const isSupervisor =
+    profile.role === "admin" || profile.role === "supervisor";
+  const isOriginOp = profile.role === "conferente_origem";
+  const isDestOp = profile.role === "conferente_destino";
+  const boundClient = Array.isArray(profile.clients)
+    ? profile.clients[0]
+    : profile.clients;
+
   let loadsQuery = supabase
     .from("loads")
     .select(
@@ -97,6 +105,9 @@ export default async function DashboardPage({
     .order("created_at", { ascending: false })
     .limit(60);
 
+  if (isOriginOp && profile.client_id) {
+    loadsQuery = loadsQuery.eq("client_id", profile.client_id);
+  }
   if (q) {
     loadsQuery = loadsQuery.ilike("load_code", `%${q}%`);
   }
@@ -105,7 +116,7 @@ export default async function DashboardPage({
   } else {
     loadsQuery = loadsQuery.neq("status", "cancelled");
   }
-  if (clientFilter) {
+  if (clientFilter && isSupervisor) {
     loadsQuery = loadsQuery.eq("client_id", clientFilter);
   }
 
@@ -209,7 +220,146 @@ export default async function DashboardPage({
   const completedLoads = loadList.filter((l) => l.status === "completed");
   const cancelledLoads = loadList.filter((l) => l.status === "cancelled");
 
-  const activeDivergences = openDivergences ?? [];
+  const activeDivergences = isSupervisor ? openDivergences ?? [] : [];
+
+  // US-V2-08 (Seção 8.1): Tela simplificada para Operador da Origem
+  if (isOriginOp) {
+    return (
+      <div className="max-w-xl mx-auto space-y-6">
+        <div className="space-y-1 border-b border-[#E7E5E4] pb-4">
+          <p className="text-xs font-bold uppercase tracking-wider text-[#0D9488]">
+            Operador de Coleta • {profile.full_name}
+          </p>
+          <h1 className="font-serif text-2xl font-bold text-[#1C1917]">
+            {boundClient ? `${boundClient.code} — ${boundClient.name}` : "Minhas Coletas"}
+          </h1>
+          <p className="text-sm text-[#57534E]">
+            Toque no botão abaixo para começar a bipar uma nova carga.
+          </p>
+        </div>
+
+        <Link
+          href="/loads/new"
+          className="w-full min-h-[60px] py-4 px-5 bg-[#0F172A] hover:bg-[#1E293B] text-white font-bold text-base rounded-lg shadow-sm transition-colors flex items-center justify-center gap-3 focus-ring"
+        >
+          <PackagePlus className="w-6 h-6 text-[#0D9488]" />
+          <span>Iniciar Coleta</span>
+          <ArrowRight className="w-5 h-5 ml-auto" />
+        </Link>
+
+        <section className="space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-[#57534E]">
+            Coletas em Andamento ({originLoads.length})
+          </h2>
+          {originLoads.length === 0 ? (
+            <div className="rounded-lg bg-white border border-dashed border-[#D6D3D1] p-6 text-center text-sm text-[#78716C]">
+              Nenhuma coleta aberta agora.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {originLoads.map((load) => {
+                const m = metricsMap.get(load.id)!;
+                return (
+                  <div
+                    key={load.id}
+                    className="bg-white border border-[#E7E5E4] rounded-lg p-4 shadow-subtle space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-base font-bold text-[#1C1917]">
+                        Carga {load.load_code}
+                      </span>
+                      <span className="font-mono text-sm font-bold text-[#0D9488]">
+                        {m.originBoxes} caixas
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Link
+                        href={`/loads/${load.id}/scan?stage=origin`}
+                        className="min-h-[48px] inline-flex items-center justify-center gap-2 py-2.5 px-3 bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-bold rounded-md"
+                      >
+                        <ScanBarcode className="w-5 h-5" />
+                        Continuar
+                      </Link>
+                      <Link
+                        href={`/loads/${load.id}?conferencia=papel`}
+                        className="min-h-[48px] inline-flex items-center justify-center gap-2 py-2.5 px-3 bg-[#F5F5F4] border border-[#D6D3D1] text-[#1C1917] text-sm font-bold rounded-md"
+                      >
+                        Finalizar
+                      </Link>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  }
+
+  // US-V2-08 (Seção 8.1): Tela simplificada para Operador de Destino / CD
+  if (isDestOp) {
+    return (
+      <div className="max-w-xl mx-auto space-y-6">
+        <div className="space-y-1 border-b border-[#E7E5E4] pb-4">
+          <p className="text-xs font-bold uppercase tracking-wider text-[#0369A1]">
+            Conferente de Chegada • {profile.full_name}
+          </p>
+          <h1 className="font-serif text-2xl font-bold text-[#1C1917]">
+            Cargas para Conferir ({destinationLoads.length})
+          </h1>
+          <p className="text-sm text-[#57534E]">
+            Escolha o caminhão que chegou para conferir as caixas na descarga.
+          </p>
+        </div>
+
+        {destinationLoads.length === 0 ? (
+          <div className="rounded-lg bg-white border border-dashed border-[#D6D3D1] p-8 text-center text-sm text-[#78716C]">
+            Nenhuma carga aguardando descarga no momento.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {destinationLoads.map((load) => {
+              const clientInfo = Array.isArray(load.clients)
+                ? load.clients[0]
+                : load.clients;
+              const m = metricsMap.get(load.id)!;
+              const baselineBoxes =
+                m.originBoxes > 0 ? m.originBoxes : m.expectedBoxes;
+              return (
+                <div
+                  key={load.id}
+                  className="bg-white border-2 border-[#BAE6FD] rounded-lg p-4 shadow-subtle space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-mono text-base font-bold text-[#1C1917]">
+                        {clientInfo?.code ? `[${clientInfo.code}] ` : ""}
+                        Carga {load.load_code}
+                      </span>
+                      <p className="text-xs text-[#57534E]">
+                        {load.origin_name} → {load.destination_name}
+                      </p>
+                    </div>
+                    <span className="font-mono text-sm font-bold text-[#0D9488]">
+                      {m.destBoxes}/{baselineBoxes} cx
+                    </span>
+                  </div>
+                  <Link
+                    href={`/loads/${load.id}/scan?stage=destination`}
+                    className="w-full min-h-[54px] inline-flex items-center justify-center gap-2 py-3 px-4 bg-[#0D9488] hover:bg-[#0F766E] text-white text-base font-bold rounded-md shadow-sm"
+                  >
+                    <ScanBarcode className="w-5 h-5" />
+                    Conferir Chegada
+                  </Link>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

@@ -278,16 +278,20 @@ export function OriginPaperReportPanel({
           <>
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-semibold text-[#57534E]">
-                Digite a quantidade do papel por produto:
+                {hasExpectedList
+                  ? "Quantidades esperadas do papel (travadas conforme pré-cadastro):"
+                  : "Digite a quantidade do papel por produto:"}
               </span>
-              <button
-                type="button"
-                onClick={handleCopyScannedShortcut}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#F5F5F4] hover:bg-[#EFEDEB] border border-[#D6D3D1] rounded text-[11px] font-semibold text-[#1C1917]"
-              >
-                <Copy className="w-3.5 h-3.5 text-[#0D9488]" />
-                Usar quantidades bipadas (atalho auditado)
-              </button>
+              {!hasExpectedList && (
+                <button
+                  type="button"
+                  onClick={handleCopyScannedShortcut}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#F5F5F4] hover:bg-[#EFEDEB] border border-[#D6D3D1] rounded text-[11px] font-semibold text-[#1C1917]"
+                >
+                  <Copy className="w-3.5 h-3.5 text-[#0D9488]" />
+                  Usar quantidades bipadas (atalho auditado)
+                </button>
+              )}
             </div>
 
             <div className="rounded-md border border-[#E7E5E4] overflow-x-auto">
@@ -329,6 +333,7 @@ export function OriginPaperReportPanel({
                             min={0}
                             step={1}
                             required
+                            disabled={hasExpectedList}
                             placeholder="Qtd..."
                             value={rawVal}
                             onChange={(e) => {
@@ -338,7 +343,7 @@ export function OriginPaperReportPanel({
                                 [item.product_id]: e.target.value,
                               }));
                             }}
-                            className="w-24 px-2 py-1 text-right font-mono border border-[#D6D3D1] rounded bg-[#FAFAF9] focus:bg-white focus-ring"
+                            className="w-24 px-2 py-1 text-right font-mono border border-[#D6D3D1] rounded bg-[#FAFAF9] focus:bg-white focus-ring disabled:opacity-75 disabled:bg-[#F5F5F4]"
                           />
                         </td>
                         <td
