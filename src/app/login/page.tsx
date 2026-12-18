@@ -134,6 +134,18 @@ function LoginFormContent() {
         return;
       }
 
+      const cleanEmail = email.trim();
+      if (!cleanEmail) {
+        setError("Informe seu e-mail de acesso.");
+        setLoading(false);
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        setError("Informe um endereço de e-mail válido (ex.: nome@empresa.com.br).");
+        setLoading(false);
+        return;
+      }
+
       const policy = validatePasswordPolicy(password);
       if (!policy.valid) {
         setError(policy.error ?? "Senha inválida.");
@@ -173,8 +185,25 @@ function LoginFormContent() {
     }
 
     // mode === "login"
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setError("Informe seu e-mail de acesso.");
+      setLoading(false);
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError("Informe um endereço de e-mail válido.");
+      setLoading(false);
+      return;
+    }
+    if (!password) {
+      setError("Informe sua senha.");
+      setLoading(false);
+      return;
+    }
+
     const { error: signInError } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
+      email: cleanEmail,
       password,
     });
 

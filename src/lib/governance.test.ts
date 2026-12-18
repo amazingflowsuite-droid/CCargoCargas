@@ -7,6 +7,8 @@ import {
   canReleaseOrigin,
   canReopenLoad,
   canScanStage,
+  computeFinalLoadStatus,
+  TRIAGE_STATUS_LABELS,
 } from "./load-state-machine.ts";
 import {
   computeGs1CheckDigit,
@@ -206,5 +208,48 @@ describe("Three-way reconciliation immutability (US-V2-01)", () => {
     assert.equal(rec.originDivergences.length, 0);
     assert.equal(rec.destinationDivergences.length, 1);
     assert.equal(rec.destinationDivergences[0].diff_qty, -1);
+  });
+});
+
+describe("Honest final load status & PT-BR triage (3.1 & 4 v3)", () => {
+  it("never marks load completed when origin shortage, transport shortage, or open divergence exists", () => {
+    assert.equal(
+      computeFinalLoadStatus({
+        originDivergencesCount: 1,
+        destinationDivergencesCount: 0,
+        openDivergencesCount: 1,
+      }),
+      "divergent"
+    );
+    assert.equal(
+      computeFinalLoadStatus({
+        originDivergencesCount: 0,
+        destinationDivergencesCount: 1,
+        openDivergencesCount: 1,
+      }),
+      "divergent"
+    );
+    assert.equal(
+      computeFinalLoadStatus({
+        originDivergencesCount: 0,
+        destinationDivergencesCount: 0,
+        openDivergencesCount: 1,
+      }),
+      "divergent"
+    );
+    assert.equal(
+      computeFinalLoadStatus({
+        originDivergencesCount: 0,
+        destinationDivergencesCount: 0,
+        openDivergencesCount: 0,
+      }),
+      "completed"
+    );
+  });
+
+  it("translates triage statuses to Portuguese without leaking English", () => {
+    assert.equal(TRIAGE_STATUS_LABELS.open, "Aberta");
+    assert.equal(TRIAGE_STATUS_LABELS.in_progress, "Em tratativa");
+    assert.equal(TRIAGE_STATUS_LABELS.resolved, "Resolvida");
   });
 });

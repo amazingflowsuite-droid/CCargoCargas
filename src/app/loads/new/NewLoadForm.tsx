@@ -76,7 +76,10 @@ export function NewLoadForm({
 
   const [selectedProductId, setSelectedProductId] = useState("");
   const [palletCode, setPalletCode] = useState("P-01");
-  const [expectedQty, setExpectedQty] = useState(1);
+  const [expectedQtyText, setExpectedQtyText] = useState("1");
+  const [noPaperConfirmed, setNoPaperConfirmed] = useState(false);
+  const [noPaperReason, setNoPaperReason] = useState("");
+  const [duplicateReason, setDuplicateReason] = useState("");
 
   const [ocrLoading, setOcrLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -294,7 +297,7 @@ export function NewLoadForm({
       setError("Selecione um produto do catálogo.");
       return;
     }
-    const qtyCheck = validatePositiveIntegerQty(expectedQty);
+    const qtyCheck = validatePositiveIntegerQty(expectedQtyText);
     if (!qtyCheck.valid) {
       setError(qtyCheck.error ?? "Quantidade esperada inválida.");
       return;
@@ -313,7 +316,7 @@ export function NewLoadForm({
       },
     ]);
     setSelectedProductId("");
-    setExpectedQty(1);
+    setExpectedQtyText("1");
   };
 
   const handleSubmit = async (confirmDuplicate = false) => {
@@ -333,10 +336,33 @@ export function NewLoadForm({
       return;
     }
 
+    if (items.length === 0) {
+      if (!noPaperConfirmed || noPaperReason.trim().length < 5) {
+        setError(
+          "Informe pelo menos um produto com a quantidade do papel (ou marque 'Sem papel no momento' com justificativa de no mínimo 5 caracteres)."
+        );
+        return;
+      }
+    }
+
+    if (confirmDuplicate && duplicateReason.trim().length < 5) {
+      setError(
+        "Informe o motivo obrigatório (mínimo 5 caracteres) para criar carga com número duplicado."
+      );
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
     if (!confirmDuplicate) {
       setDuplicateWarning(null);
+    }
+
+    // Clear draft BEFORE calling server action because redirect() throws and skips post-await code (3.6 v3)
+    try {
+      localStorage.removeItem(DRAFT_KEY);
+    } catch {
+      // Ignore
     }
 
     const res = await createLoadAction({
@@ -355,6 +381,9 @@ export function NewLoadForm({
       })),
       start_scanning_immediately: true,
       confirm_duplicate: confirmDuplicate,
+      duplicate_reason: duplicateReason,
+      no_paper_confirmed: noPaperConfirmed,
+      no_paper_reason: noPaperReason,
     });
 
     if (res && "duplicateWarning" in res && res.duplicateWarning) {
@@ -369,12 +398,6 @@ export function NewLoadForm({
     if (res?.error) {
       setError(res.error);
       setSubmitting(false);
-    } else {
-      try {
-        localStorage.removeItem(DRAFT_KEY);
-      } catch {
-        // Ignore
-      }
     }
   };
 
@@ -401,8 +424,14 @@ export function NewLoadForm({
         </div>
       )}
       {duplicateWarning && (
-        <div className="p-4 rounded-md bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B] text-xs space-y-2">
+        <div className="p-4 rounded-md bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B] text-xs space-y-2.5">
           <p className="font-semibold">{duplicateWarning.message}</p>
+          <input
+            value={duplicateReason}
+            onChange={(e) => setDuplicateReason(e.target.value)}
+            placeholder="Motivo obrigatório para criar com número duplicado (mín. 5 caracteres)..."
+            className="w-full px-3 py-2 bg-white border border-[#D97706] rounded text-xs text-[#1C1917]"
+          />
           <div className="flex flex-wrap items-center gap-2">
             {duplicateWarning.existingLoadId && (
               <a
@@ -418,7 +447,7 @@ export function NewLoadForm({
               onClick={() => handleSubmit(true)}
               className="px-3 py-1.5 bg-[#0F172A] text-white rounded font-semibold hover:bg-[#1E293B]"
             >
-              Confirmar e Criar Nova Carga Mesmo Assim
+              Confirmar Exceção e Criar Carga
             </button>
           </div>
         </div>
@@ -520,7 +549,7 @@ export function NewLoadForm({
             Iniciar Bipagem dos Paletes e Caixas Agora
           </button>
           <p className="text-[11px] text-center text-[#57534E] mt-2">
-            Informe abaixo quantas caixas o papel diz antes de iniciar, ou registre na conferência final com o papel.
+            Preencha abaixo a quantidade do papel/nota antes de iniciar a bipagem.
           </p>
         </div>
       </section>
@@ -549,7 +578,7 @@ export function NewLoadForm({
               ) : (
                 <Camera className="w-4 h-4 text-[#0D9488]" />
               )}
-              <span>{ocrLoading ? "Lendo folha..." : "Foto da Pallet List"}</span>
+              <span>{ocrLoading ? "Lendo folha..." : "Foto da Lista de Paletes"}</span>
               <input
                 type="file"
                 accept="image/*"
@@ -613,10 +642,10 @@ export function NewLoadForm({
                 Qtde
               </label>
               <input
-                type="number"
-                min={1}
-                value={expectedQty}
-                onChange={(e) => setExpectedQty(Number(e.target.value))}
+                type="text"
+                inputMode="numeric"
+                value={expectedQtyText}
+                onChange={(e) => setExpectedQtyText(e.target.value)}
                 className="w-full px-3 py-2 border border-[#D6D3D1] rounded-md text-sm font-mono"
               />
             </div>
@@ -631,6 +660,27 @@ export function NewLoadForm({
               </button>
             </div>
           </div>
+
+          {items.length === 0 && (
+            <div className="p-3 rounded-md bg-[#FAFAF9] border border-[#E7E5E4] space-y-2 text-xs text-[#57534E]">
+              <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={noPaperConfirmed}
+                  onChange={(e) => setNoPaperConfirmed(e.target.checked)}
+                />
+                Exceção: coleta sem papel/nota no momento (exige justificativa)
+              </label>
+              {noPaperConfirmed && (
+                <input
+                  value={noPaperReason}
+                  onChange={(e) => setNoPaperReason(e.target.value)}
+                  placeholder="Justificativa obrigatória para iniciar sem papel (mín. 5 caracteres)..."
+                  className="w-full px-3 py-2 bg-white border border-[#D6D3D1] rounded text-xs text-[#1C1917]"
+                />
+              )}
+            </div>
+          )}
 
           {items.length > 0 && (
             <div className="divide-y divide-[#E7E5E4] border border-[#E7E5E4] rounded-md">

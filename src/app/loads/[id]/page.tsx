@@ -180,9 +180,13 @@ export default async function LoadDetailPage({
   const clientInfo = Array.isArray(load.clients)
     ? load.clients[0]
     : load.clients;
-  const statusLabel = LOAD_STATUS_LABELS[loadStatus] ?? loadStatus;
+  const hasOpenDivergence = (divergences ?? []).some((d) => !d.resolved);
+  const effectiveStatus: LoadStatus =
+    loadStatus === "completed" && hasOpenDivergence ? "divergent" : loadStatus;
+  const statusLabel = LOAD_STATUS_LABELS[effectiveStatus] ?? effectiveStatus;
   const statusClass =
-    STATUS_CLASSES[loadStatus] ?? "bg-[#F5F5F4] text-[#1C1917] border-[#D6D3D1]";
+    STATUS_CLASSES[effectiveStatus] ??
+    "bg-[#F5F5F4] text-[#1C1917] border-[#D6D3D1]";
 
   let manifestSignedUrl: string | null = null;
   if (load.manifest_photo_url) {

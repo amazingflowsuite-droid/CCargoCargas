@@ -97,7 +97,7 @@ export default async function LoadScanPage({
       supabase
         .from("scan_events")
         .select(
-          "product_id, stage, pallet_code, qty, scan_mode, status, products(client_sku, name)"
+          "id, raw_barcode, product_id, stage, pallet_code, qty, scan_mode, status, products(client_sku, name)"
         )
         .eq("load_id", id)
         .neq("status", "reverted")
@@ -133,6 +133,17 @@ export default async function LoadScanPage({
       status: s.status,
     };
   });
+
+  const stageScans = (scans ?? []).filter(
+    (s) => s.stage === stage && s.status !== "reverted"
+  );
+  const lastStageScan =
+    stageScans.length > 0
+      ? {
+          id: stageScans[stageScans.length - 1].id as string,
+          raw_barcode: stageScans[stageScans.length - 1].raw_barcode as string,
+        }
+      : null;
 
   const items = buildStageScanSummary(expectedRecords, scanRecords, stage);
 
@@ -208,6 +219,7 @@ export default async function LoadScanPage({
         existingPallets={existingPallets}
         catalogProducts={clientProducts ?? []}
         isSupervisor={isSupervisorRole(profile?.role)}
+        initialLastEvent={lastStageScan}
       />
     </div>
   );

@@ -91,6 +91,9 @@ export async function createLoadAction(payload: {
   items: ExpectedItemInput[];
   start_scanning_immediately: boolean;
   confirm_duplicate?: boolean;
+  duplicate_reason?: string;
+  no_paper_confirmed?: boolean;
+  no_paper_reason?: string;
 }) {
   const supabase = await createClient();
   const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
@@ -119,6 +122,19 @@ export async function createLoadAction(payload: {
     return { error: plateCheck.error ?? "Placa inválida." };
   }
 
+  if (payload.items.length === 0) {
+    if (
+      !payload.no_paper_confirmed ||
+      !payload.no_paper_reason?.trim() ||
+      payload.no_paper_reason.trim().length < 5
+    ) {
+      return {
+        error:
+          "Informe pelo menos um produto com a quantidade do papel/nota (ou marque 'Sem papel no momento' com justificativa de no mínimo 5 caracteres).",
+      };
+    }
+  }
+
   for (const item of payload.items) {
     const qtyCheck = validatePositiveIntegerQty(item.expected_qty);
     if (!qtyCheck.valid) {
@@ -128,8 +144,18 @@ export async function createLoadAction(payload: {
     }
   }
 
-  // Check duplicate load_code for same client among non-cancelled loads (3.7)
-  if (!payload.confirm_duplicate) {
+  // Check duplicate load_code for same client among non-cancelled loads (3.7 & 3.4 v3)
+  if (payload.confirm_duplicate) {
+    if (
+      !payload.duplicate_reason?.trim() ||
+      payload.duplicate_reason.trim().length < 5
+    ) {
+      return {
+        error:
+          "Informe o motivo obrigatório (mínimo 5 caracteres) para criar carga com número duplicado.",
+      };
+    }
+  } else {
     const { data: existing } = await supabase
       .from("loads")
       .select("id, load_code, status, created_at")
@@ -195,10 +221,17 @@ export async function createLoadAction(payload: {
     actor_id: operator.id,
     actor_name: operator.full_name,
     event_type: "load_created",
-    description: `Carga ${loadCode} criada (${originName} → ${destinationName})`,
+    description: `Carga ${loadCode} criada (${originName} → ${destinationName})${
+      payload.confirm_duplicate ? " [exceção: número duplicado]" : ""
+    }${payload.no_paper_confirmed ? " [exceção: sem papel no momento]" : ""}`,
+    reason:
+      payload.duplicate_reason?.trim() ||
+      payload.no_paper_reason?.trim() ||
+      null,
     metadata: {
       expected_items_count: payload.items.length,
       duplicate_confirmed: Boolean(payload.confirm_duplicate),
+      no_paper_confirmed: Boolean(payload.no_paper_confirmed),
     },
   });
 

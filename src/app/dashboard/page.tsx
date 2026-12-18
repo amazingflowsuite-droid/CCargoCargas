@@ -210,14 +210,24 @@ export default async function DashboardPage({
     }
   }
 
+  const openDivLoadIds = new Set(
+    (openDivergences ?? []).map((d) => d.load_id)
+  );
   const originLoads = loadList.filter(
     (l) => l.status === "draft" || l.status === "origin_checking"
   );
   const destinationLoads = loadList.filter(
     (l) => l.status === "in_transit" || l.status === "dest_checking"
   );
-  const divergentLoads = loadList.filter((l) => l.status === "divergent");
-  const completedLoads = loadList.filter((l) => l.status === "completed");
+  // 3.1 (v3): Never show a load with open divergence as completed/OK
+  const divergentLoads = loadList.filter(
+    (l) =>
+      (l.status === "divergent" && openDivLoadIds.has(l.id)) ||
+      (l.status === "completed" && openDivLoadIds.has(l.id))
+  );
+  const completedLoads = loadList.filter(
+    (l) => l.status === "completed" && !openDivLoadIds.has(l.id)
+  );
   const cancelledLoads = loadList.filter((l) => l.status === "cancelled");
 
   const activeDivergences = isSupervisor ? openDivergences ?? [] : [];

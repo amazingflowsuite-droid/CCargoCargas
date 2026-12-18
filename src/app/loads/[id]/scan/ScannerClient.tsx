@@ -12,6 +12,7 @@ import {
   approveEntireLoadVisuallyAction,
   revertScanEventAction,
   linkUnknownBarcodeAndCountAction,
+  recordUnexpectedBoxDecisionAction,
 } from "./actions";
 import type { StageScanSummaryItem } from "@/lib/reconciliation";
 import type { ScanStage } from "@/lib/types";
@@ -106,6 +107,7 @@ export function ScannerClient({
   existingPallets,
   catalogProducts,
   isSupervisor = false,
+  initialLastEvent = null,
 }: {
   loadId: string;
   clientId: string;
@@ -116,6 +118,7 @@ export function ScannerClient({
   existingPallets: string[];
   catalogProducts: CatalogProductOption[];
   isSupervisor?: boolean;
+  initialLastEvent?: { id: string; raw_barcode: string } | null;
 }) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -124,6 +127,22 @@ export function ScannerClient({
   const scanQueueRef = useRef<Array<{ code: string; fromCamera: boolean }>>([]);
   const isProcessingQueueRef = useRef(false);
   const [queuePendingCount, setQueuePendingCount] = useState(0);
+  const [optimisticDelta, setOptimisticDelta] = useState(0);
+  const [lastUndoableEvent, setLastUndoableEvent] = useState<{
+    id: string;
+    raw_barcode: string;
+  } | null>(initialLastEvent);
+  const [confirmVisualItem, setConfirmVisualItem] =
+    useState<StageScanSummaryItem | null>(null);
+
+  // Sync server props back to optimistic state when RSC refreshes
+  useEffect(() => {
+    setOptimisticDelta(0);
+  }, [items]);
+
+  useEffect(() => {
+    setLastUndoableEvent(initialLastEvent);
+  }, [initialLastEvent]);
   const [activePallet, setActivePallet] = useState<string>(
     existingPallets[existingPallets.length - 1] ?? "P-01"
   );
@@ -133,10 +152,10 @@ export function ScannerClient({
   const [editingPallet, setEditingPallet] = useState(false);
   const [customPalletDraft, setCustomPalletDraft] = useState("");
 
-  // Origin batch quantity helper
+  // Origin batch quantity helper (string state prevents "-5" turning into "5"!)
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchProductId, setBatchProductId] = useState("");
-  const [batchQty, setBatchQty] = useState(10);
+  const [batchQtyText, setBatchQtyText] = useState("10");
 
   // Destination Visual OK All Security Lock Modal (US-16)
   const [confirmVisualModalOpen, setConfirmVisualModalOpen] = useState(false);
@@ -256,6 +275,13 @@ export function ScannerClient({
         } else if (res.status === "matched") {
           playBeep("ok");
           if (navigator.vibrate) navigator.vibrate(60);
+          setOptimisticDelta((d) => d + 1);
+          if (res.eventId) {
+            setLastUndoableEvent({
+              id: res.eventId,
+              raw_barcode: res.rawBarcode ?? code,
+            });
+          }
           setFeedback({
             status: "matched",
             eventId: res.eventId ?? null,
@@ -264,10 +290,16 @@ export function ScannerClient({
             productName: res.product?.name ?? null,
             sku: res.product?.client_sku ?? null,
           });
-          router.refresh();
         } else if (res.status === "unexpected") {
           playBeep("warn");
           if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+          setOptimisticDelta((d) => d + 1);
+          if (res.eventId) {
+            setLastUndoableEvent({
+              id: res.eventId,
+              raw_barcode: res.rawBarcode ?? code,
+            });
+          }
           setFeedback({
             status: "unexpected",
             eventId: res.eventId ?? null,
@@ -276,7 +308,6 @@ export function ScannerClient({
             productName: res.product?.name ?? null,
             sku: res.product?.client_sku ?? null,
           });
-          router.refresh();
         } else {
           playBeep("error");
           if (navigator.vibrate) navigator.vibrate([200, 80, 200]);
@@ -315,7 +346,6 @@ export function ScannerClient({
       cameraOpen,
       pendingOffline,
       persistOffline,
-      router,
     ]
   );
 
@@ -409,7 +439,7 @@ export function ScannerClient({
   const handleOriginBatchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setScanError(null);
-    const qtyCheck = validatePositiveIntegerQty(batchQty);
+    const qtyCheck = validatePositiveIntegerQty(batchQtyText);
     if (!batchProductId || !qtyCheck.valid) {
       setScanError(
         qtyCheck.valid
@@ -429,10 +459,13 @@ export function ScannerClient({
       setScanError(res.error);
     } else {
       playBeep("ok");
-      setToastMsg(`Lote de ${qtyCheck.value} cx adicionado ao palete ${activePallet}.`);
+      setOptimisticDelta((d) => d + qtyCheck.value);
+      setToastMsg(
+        `Lote de ${qtyCheck.value} cx adicionado ao palete ${activePallet}.`
+      );
       setBatchOpen(false);
       setBatchProductId("");
-      setBatchQty(10);
+      setBatchQtyText("10");
       router.refresh();
     }
     setBusy(false);
@@ -440,29 +473,66 @@ export function ScannerClient({
   };
 
   const handleUndo = async () => {
-    if (!feedback) return;
-    const isUnknown = feedback.status === "unknown_barcode";
-    const undoneCode = feedback.rawBarcode;
+    const targetEventId = feedback?.eventId ?? lastUndoableEvent?.id ?? null;
+    const isUnknown = feedback?.status === "unknown_barcode";
+    const undoneCode =
+      feedback?.rawBarcode ?? lastUndoableEvent?.raw_barcode ?? "última leitura";
 
-    if (!feedback.eventId) {
-      setFeedback(null);
-      if (isUnknown) setToastMsg(`Código ${undoneCode} descartado.`);
+    if (!targetEventId) {
+      if (isUnknown) {
+        setFeedback(null);
+        setToastMsg(`Código ${undoneCode} descartado.`);
+      } else {
+        setScanError("Não há leitura ativa nesta etapa para desfazer.");
+      }
       return;
     }
 
     setBusy(true);
     setScanError(null);
-    const res = await revertScanEventAction(loadId, feedback.eventId);
+    const res = await revertScanEventAction(loadId, targetEventId);
     if (res && "error" in res && res.error) {
       setScanError(res.error);
-      // Even if revert fails on an unknown barcode, allow operator to dismiss panel
       if (isUnknown) setFeedback(null);
     } else {
+      if (!isUnknown) {
+        setOptimisticDelta((d) => d - 1);
+      }
       setFeedback(null);
+      setLastUndoableEvent(null);
       setToastMsg(
         isUnknown
           ? `Código desconhecido ${undoneCode} descartado sem somar.`
-          : `Leitura de ${undoneCode} desfeita e total atualizado.`
+          : `Leitura de ${undoneCode} desfeita (-1) e total atualizado.`
+      );
+      router.refresh();
+    }
+    setBusy(false);
+    inputRef.current?.focus();
+  };
+
+  const handleBoxDecision = async (decision: "separate" | "call_supervisor") => {
+    if (!feedback) return;
+    setBusy(true);
+    setScanError(null);
+    const wasCounted = feedback.status === "unexpected";
+    const res = await recordUnexpectedBoxDecisionAction({
+      load_id: loadId,
+      event_id: feedback.eventId,
+      raw_barcode: feedback.rawBarcode,
+      decision,
+    });
+    if (res && "error" in res && res.error) {
+      setScanError(res.error);
+    } else {
+      if (wasCounted) {
+        setOptimisticDelta((d) => d - 1);
+      }
+      setFeedback(null);
+      setToastMsg(
+        decision === "separate"
+          ? `Caixa ${feedback.rawBarcode} marcada para separação (não somada).`
+          : `Supervisor acionado para a caixa ${feedback.rawBarcode} (registrado na auditoria).`
       );
       router.refresh();
     }
@@ -569,7 +639,8 @@ export function ScannerClient({
     0
   );
 
-  const totalScannedBoxes = items.reduce((acc, i) => acc + i.scanned_qty, 0);
+  const serverScannedBoxes = items.reduce((acc, i) => acc + i.scanned_qty, 0);
+  const totalScannedBoxes = Math.max(0, serverScannedBoxes + optimisticDelta);
   const totalExpectedBoxes = items.reduce((acc, i) => acc + i.expected_qty, 0);
 
   const handleConfirmAllVisually = async () => {
@@ -815,7 +886,7 @@ export function ScannerClient({
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            disabled={!feedback?.eventId || busy}
+            disabled={busy}
             onClick={handleUndo}
             className="min-h-[48px] inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white text-xs sm:text-sm font-bold rounded-md border border-white/20"
           >
@@ -916,11 +987,10 @@ export function ScannerClient({
               ))}
             </select>
             <input
-              type="number"
-              min={1}
-              required
-              value={batchQty}
-              onChange={(e) => setBatchQty(Number(e.target.value))}
+              type="text"
+              inputMode="numeric"
+              value={batchQtyText}
+              onChange={(e) => setBatchQtyText(e.target.value)}
               placeholder="Qtd caixas"
               className="sm:col-span-3 px-3 py-2 bg-white border border-[#D6D3D1] rounded-md text-xs font-mono"
             />
@@ -1028,23 +1098,21 @@ export function ScannerClient({
             )}
           </div>
 
-          {feedback.status === "unknown_barcode" && !isSupervisor && (
+          {(feedback.status === "unknown_barcode" ||
+            feedback.status === "unexpected") && (
             <div className="pt-2 border-t border-[#FECACA] grid grid-cols-2 gap-2">
               <button
                 type="button"
                 disabled={busy}
-                onClick={handleUndo}
+                onClick={() => handleBoxDecision("separate")}
                 className="min-h-[48px] px-3 py-2 bg-white border-2 border-[#B91C1C] text-[#B91C1C] text-xs sm:text-sm font-bold rounded-md"
               >
                 Separar a caixa
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  setToastMsg(
-                    `Aviso: separe a caixa ${feedback.rawBarcode} e chame o supervisor para conferência.`
-                  )
-                }
+                disabled={busy}
+                onClick={() => handleBoxDecision("call_supervisor")}
                 className="min-h-[48px] px-3 py-2 bg-[#0F172A] text-white text-xs sm:text-sm font-bold rounded-md"
               >
                 Chamar o supervisor
@@ -1241,7 +1309,7 @@ export function ScannerClient({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => handleVisualOkSingleItem(item)}
+                      onClick={() => setConfirmVisualItem(item)}
                       title="Confirmar visualmente que este item está completo"
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#047857] border border-[#A7F3D0] text-xs font-bold transition-colors"
                     >
@@ -1273,6 +1341,56 @@ export function ScannerClient({
           })
         )}
       </section>
+
+      {/* Modal de confirmação para OK Visual de item individual (3.5 v3) */}
+      {confirmVisualItem && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E7E5E4] rounded-lg max-w-md w-full p-6 shadow-floating space-y-4">
+            <h3 className="font-serif text-lg font-bold text-[#1C1917]">
+              Confirmar OK Visual do Produto?
+            </h3>
+            <p className="text-sm text-[#57534E]">
+              Confirma visualmente as{" "}
+              <strong className="font-mono text-[#1C1917]">
+                {Math.max(
+                  0,
+                  confirmVisualItem.expected_qty - confirmVisualItem.scanned_qty
+                )}{" "}
+                caixas restantes
+              </strong>{" "}
+              de <strong>{confirmVisualItem.product_name}</strong>
+              {confirmVisualItem.pallet_code
+                ? ` (Palete ${confirmVisualItem.pallet_code})`
+                : ""}
+              ?
+            </p>
+            <p className="text-xs text-[#57534E] bg-[#FAFAF9] p-2.5 rounded border border-[#E7E5E4]">
+              Responsável registrado: <strong>{operatorName}</strong>
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmVisualItem(null)}
+                className="px-4 py-2 rounded-md border border-[#D6D3D1] text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  const target = confirmVisualItem;
+                  setConfirmVisualItem(null);
+                  await handleVisualOkSingleItem(target);
+                }}
+                className="px-4 py-2 rounded-md bg-[#059669] text-white text-xs font-bold"
+              >
+                Confirmar OK Visual
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* CTA Final na Origem para Abrir o Relatório e Conferir com o Papel (US-15) */}
       {stage === "origin" && totalScannedBoxes > 0 && (

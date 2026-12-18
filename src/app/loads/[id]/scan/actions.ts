@@ -4,7 +4,11 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getAuthenticatedOperator, recordLoadAudit } from "@/lib/audit";
-import { canScanStage } from "@/lib/load-state-machine";
+import {
+  canScanStage,
+  computeFinalLoadStatus,
+  isSupervisorRole,
+} from "@/lib/load-state-machine";
 import { validateBarcode, validatePositiveIntegerQty } from "@/lib/validations";
 import type { BarcodeType, LoadStatus, ScanStage } from "@/lib/types";
 
@@ -279,6 +283,13 @@ export async function linkUnknownBarcodeAndCountAction(payload: {
     return { error: authErr ?? "Usuário não autenticado." };
   }
 
+  if (!isSupervisorRole(operator.role)) {
+    return {
+      error:
+        "Apenas supervisores podem vincular códigos desconhecidos ao catálogo. Separe a caixa e chame o supervisor.",
+    };
+  }
+
   const { data: evtRow } = await supabase
     .from("scan_events")
     .select("stage")
@@ -544,10 +555,23 @@ export async function approveEntireLoadVisuallyAction(payload: {
     .eq("stage", "destination")
     .eq("resolved", false);
 
+  // 3.1 (v3): Check if there are still open divergences (e.g. origin shortage) before marking completed
+  const { count: openDivCount } = await supabase
+    .from("divergences")
+    .select("id", { count: "exact", head: true })
+    .eq("load_id", payload.load_id)
+    .eq("resolved", false);
+
+  const finalStatus = computeFinalLoadStatus({
+    originDivergencesCount: 0,
+    destinationDivergencesCount: 0,
+    openDivergencesCount: openDivCount ?? 0,
+  });
+
   const { error: loadErr } = await supabase
     .from("loads")
     .update({
-      status: "completed",
+      status: finalStatus,
       received_at: new Date().toISOString(),
     })
     .eq("id", payload.load_id);
@@ -560,8 +584,11 @@ export async function approveEntireLoadVisuallyAction(payload: {
     load_id: payload.load_id,
     actor_id: operator.id,
     actor_name: operator.full_name,
-    event_type: "dest_completed",
-    description: `Carga concluída no Destino via OK Visual (${rows.reduce((a, r) => a + r.qty, 0)} cx confirmadas visualmente)`,
+    event_type: finalStatus === "divergent" ? "dest_divergence" : "dest_completed",
+    description:
+      finalStatus === "divergent"
+        ? `Descarga concluída via OK Visual (${rows.reduce((a, r) => a + r.qty, 0)} cx), mantendo status Com Divergência por pendência aberta na coleta`
+        : `Carga concluída no Destino via OK Visual (${rows.reduce((a, r) => a + r.qty, 0)} cx confirmadas visualmente)`,
   });
 
   revalidatePath(`/loads/${payload.load_id}`);
@@ -674,5 +701,44 @@ export async function savePalletSealAction(
 
   revalidatePath(`/loads/${loadId}/scan`);
   revalidatePath(`/loads/${loadId}`);
+  return { success: true };
+}
+
+export async function recordUnexpectedBoxDecisionAction(payload: {
+  load_id: string;
+  event_id: string | null;
+  raw_barcode: string;
+  decision: "separate" | "call_supervisor";
+}) {
+  const supabase = await createClient();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) {
+    return { error: authErr ?? "Usuário não autenticado." };
+  }
+
+  if (payload.event_id) {
+    await supabase
+      .from("scan_events")
+      .update({ status: "reverted" })
+      .eq("id", payload.event_id)
+      .eq("load_id", payload.load_id);
+  }
+
+  await recordLoadAudit(supabase, {
+    load_id: payload.load_id,
+    actor_id: operator.id,
+    actor_name: operator.full_name,
+    event_type:
+      payload.decision === "separate"
+        ? "unexpected_box_separated"
+        : "supervisor_called_for_box",
+    description:
+      payload.decision === "separate"
+        ? `Caixa fora da lista (${payload.raw_barcode}) separada sem somar`
+        : `Supervisor acionado para caixa fora da lista (${payload.raw_barcode})`,
+  });
+
+  revalidatePath(`/loads/${payload.load_id}/scan`);
+  revalidatePath(`/loads/${payload.load_id}`);
   return { success: true };
 }

@@ -10,7 +10,9 @@ import {
   canFinalizeDestination,
   canReleaseOrigin,
   canReopenLoad,
+  computeFinalLoadStatus,
   isSupervisorRole,
+  TRIAGE_STATUS_LABELS,
 } from "@/lib/load-state-machine";
 import {
   validateNonNegativeIntegerQty,
@@ -329,7 +331,17 @@ export async function finalizeReceivingAction(
     }
   }
 
-  const finalStatus = hasDestDiffs ? "divergent" : "completed";
+  const { count: openOriginOrOtherCount } = await supabase
+    .from("divergences")
+    .select("id", { count: "exact", head: true })
+    .eq("load_id", loadId)
+    .eq("resolved", false);
+
+  const finalStatus = computeFinalLoadStatus({
+    originDivergencesCount: reconciliation.originDivergences.length,
+    destinationDivergencesCount: reconciliation.destinationDivergences.length,
+    openDivergencesCount: openOriginOrOtherCount ?? 0,
+  });
 
   const { error: loadErr } = await supabase
     .from("loads")
@@ -348,14 +360,20 @@ export async function finalizeReceivingAction(
     load_id: loadId,
     actor_id: operator.id,
     actor_name: operator.full_name,
-    event_type: hasDestDiffs ? "dest_divergence" : "dest_completed",
-    description: hasDestDiffs
-      ? `Descarga encerrada com ${reconciliation.destinationDivergences.length} divergência(s)`
-      : "Descarga concluída 100% OK no Destino",
+    event_type: finalStatus === "divergent" ? "dest_divergence" : "dest_completed",
+    description:
+      finalStatus === "divergent"
+        ? `Descarga encerrada com divergência em aberto (${
+            reconciliation.destinationDivergences.length +
+            reconciliation.originDivergences.length
+          } ocorrência(s))`
+        : "Descarga concluída 100% OK no Destino",
     reason: reason.trim() || options?.empty_reason?.trim() || null,
     metadata: {
       total_dest_boxes: reconciliation.totalDestinationBoxes,
       divergences_count: reconciliation.destinationDivergences.length,
+      origin_divergences_count: reconciliation.originDivergences.length,
+      open_divergences_count: openOriginOrOtherCount ?? 0,
     },
   });
 
@@ -446,7 +464,9 @@ export async function editLoadMetadataAction(
 
   const { data: load } = await supabase
     .from("loads")
-    .select("id, status, load_code, origin_name, destination_name")
+    .select(
+      "id, status, load_code, origin_name, destination_name, vehicle_plate, driver_name"
+    )
     .eq("id", loadId)
     .maybeSingle();
 
@@ -475,6 +495,23 @@ export async function editLoadMetadataAction(
     return { error: plateCheck.error ?? "Placa inválida." };
   }
 
+  const changes: string[] = [];
+  if (load.load_code !== loadCode)
+    changes.push(`Nº Carga: "${load.load_code}" → "${loadCode}"`);
+  if (load.origin_name !== originName)
+    changes.push(`Origem: "${load.origin_name}" → "${originName}"`);
+  if (load.destination_name !== destinationName)
+    changes.push(`Destino: "${load.destination_name}" → "${destinationName}"`);
+  if ((load.vehicle_plate ?? "") !== (plateCheck.normalized ?? ""))
+    changes.push(
+      `Placa: "${load.vehicle_plate ?? "—"}" → "${plateCheck.normalized ?? "—"}"`
+    );
+  const newDriver = payload.driver_name.trim() || null;
+  if ((load.driver_name ?? "") !== (newDriver ?? ""))
+    changes.push(
+      `Motorista: "${load.driver_name ?? "—"}" → "${newDriver ?? "—"}"`
+    );
+
   const { error } = await supabase
     .from("loads")
     .update({
@@ -482,7 +519,7 @@ export async function editLoadMetadataAction(
       origin_name: originName,
       destination_name: destinationName,
       vehicle_plate: plateCheck.normalized,
-      driver_name: payload.driver_name.trim() || null,
+      driver_name: newDriver,
     })
     .eq("id", loadId);
 
@@ -495,7 +532,10 @@ export async function editLoadMetadataAction(
     actor_id: operator.id,
     actor_name: operator.full_name,
     event_type: "load_edited",
-    description: `Dados da carga atualizados (${loadCode}: ${originName} → ${destinationName})`,
+    description:
+      changes.length > 0
+        ? `Dados da carga editados: ${changes.join(" | ")}`
+        : `Dados da carga salvos sem alteração de campos`,
     reason: payload.reason?.trim() || null,
   });
 
@@ -650,14 +690,33 @@ export async function updateDivergenceTriageAction(
     return { error: error.message };
   }
 
+  const statusLabelPt = TRIAGE_STATUS_LABELS[triageStatus] ?? triageStatus;
+
   await recordLoadAudit(supabase, {
     load_id: loadId,
     actor_id: operator.id,
     actor_name: operator.full_name,
     event_type: "divergence_triage_updated",
-    description: `Tratativa de divergência atualizada para "${triageStatus}"`,
+    description: `Tratativa de divergência atualizada para "${statusLabelPt}"`,
     reason: resolutionNote.trim() || null,
   });
+
+  // 3.1 (v3): When all divergences on a 'divergent' load are resolved, keep load status consistent
+  if (isResolved) {
+    const { count: remainingOpen } = await supabase
+      .from("divergences")
+      .select("id", { count: "exact", head: true })
+      .eq("load_id", loadId)
+      .eq("resolved", false);
+
+    if ((remainingOpen ?? 0) === 0) {
+      await supabase
+        .from("loads")
+        .update({ status: "completed" })
+        .eq("id", loadId)
+        .eq("status", "divergent");
+    }
+  }
 
   revalidatePath(`/loads/${loadId}`);
   revalidatePath("/dashboard");

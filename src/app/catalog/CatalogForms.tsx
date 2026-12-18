@@ -163,7 +163,7 @@ export function NewProductForm({ clients }: { clients: ClientItem[] }) {
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-medium text-ccargo-text-secondary mb-1">
-              SKU na Lista (Pallet List)
+              SKU na Lista de Paletes
             </label>
             <input
               name="client_sku"

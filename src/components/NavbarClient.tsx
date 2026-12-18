@@ -42,8 +42,12 @@ export const NavbarClient: React.FC<NavbarClientProps> = ({
   async function handleLogout() {
     const supabase = createClient();
     await supabase.auth.signOut();
-    router.replace("/login");
-    router.refresh();
+    if (typeof window !== "undefined") {
+      window.location.replace("/login");
+    } else {
+      router.replace("/login");
+      router.refresh();
+    }
   }
 
   const navLinkClass = (path: string) => {
@@ -60,18 +64,30 @@ export const NavbarClient: React.FC<NavbarClientProps> = ({
     <header className="sticky top-0 z-40 bg-[#FAFAF9]/95 backdrop-blur-md border-b border-[#E7E5E4]">
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 shrink-0">
-          <Link
-            href={isAuthenticated ? "/dashboard" : "/login"}
-            className="flex items-center group focus-ring rounded"
-          >
-            <CCargoLogo
-              size="sm"
-              showSubtitle={true}
-              hideSubtitleOnMobile={true}
-              subtitleText="Conferência"
-              secondaryText="Controle de Cargas"
-            />
-          </Link>
+          {pathname === "/login" ? (
+            <div className="flex items-center">
+              <CCargoLogo
+                size="sm"
+                showSubtitle={true}
+                hideSubtitleOnMobile={true}
+                subtitleText="Conferência"
+                secondaryText="Controle de Cargas"
+              />
+            </div>
+          ) : (
+            <Link
+              href={isAuthenticated ? "/dashboard" : "/login"}
+              className="flex items-center group focus-ring rounded"
+            >
+              <CCargoLogo
+                size="sm"
+                showSubtitle={true}
+                hideSubtitleOnMobile={true}
+                subtitleText="Conferência"
+                secondaryText="Controle de Cargas"
+              />
+            </Link>
+          )}
         </div>
 
         {isAuthenticated && pathname !== "/login" ? (

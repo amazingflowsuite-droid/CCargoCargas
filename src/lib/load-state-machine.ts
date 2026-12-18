@@ -208,3 +208,28 @@ export function canCancelLoad(
   }
   return { allowed: true };
 }
+
+/**
+ * 3.1 (v3): A load can NEVER be marked 'completed' (100% OK) if there is any
+ * origin divergence, destination divergence, or unresolved divergence record.
+ */
+export function computeFinalLoadStatus(params: {
+  originDivergencesCount: number;
+  destinationDivergencesCount: number;
+  openDivergencesCount: number;
+}): "completed" | "divergent" {
+  if (
+    params.originDivergencesCount > 0 ||
+    params.destinationDivergencesCount > 0 ||
+    params.openDivergencesCount > 0
+  ) {
+    return "divergent";
+  }
+  return "completed";
+}
+
+export const TRIAGE_STATUS_LABELS: Record<string, string> = {
+  open: "Aberta",
+  in_progress: "Em tratativa",
+  resolved: "Resolvida",
+};
