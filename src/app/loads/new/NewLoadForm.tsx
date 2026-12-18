@@ -672,12 +672,20 @@ export function NewLoadForm({
                 Exceção: coleta sem papel/nota no momento (exige justificativa)
               </label>
               {noPaperConfirmed && (
-                <input
-                  value={noPaperReason}
-                  onChange={(e) => setNoPaperReason(e.target.value)}
-                  placeholder="Justificativa obrigatória para iniciar sem papel (mín. 5 caracteres)..."
-                  className="w-full px-3 py-2 bg-white border border-[#D6D3D1] rounded text-xs text-[#1C1917]"
-                />
+                <div className="space-y-1">
+                  <textarea
+                    rows={2}
+                    value={noPaperReason}
+                    onChange={(e) => setNoPaperReason(e.target.value)}
+                    placeholder="Justificativa obrigatória para iniciar sem papel (mínimo 5 caracteres)"
+                    className="w-full px-3 py-2 bg-white border border-[#D6D3D1] rounded text-xs text-[#1C1917]"
+                  />
+                  {error && !noPaperReason.trim() && (
+                    <p className="text-[11px] font-semibold text-[#B91C1C]">
+                      Informe a justificativa para iniciar sem papel (mínimo 5 caracteres).
+                    </p>
+                  )}
+                </div>
               )}
             </div>
           )}

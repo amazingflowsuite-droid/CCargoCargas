@@ -8,7 +8,13 @@ import {
   canScanStage,
   computeFinalLoadStatus,
   isSupervisorRole,
+  STAGE_LABELS,
 } from "@/lib/load-state-machine";
+import {
+  reconcileLoad,
+  type ExpectedItemRecord,
+  type ScanEventRecord,
+} from "@/lib/reconciliation";
 import { validateBarcode, validatePositiveIntegerQty } from "@/lib/validations";
 import type { BarcodeType, LoadStatus, ScanStage } from "@/lib/types";
 
@@ -69,6 +75,7 @@ export async function recordBarcodeScanAction(payload: {
     .select("product_id, products(id, client_sku, name, active)")
     .eq("client_id", payload.client_id)
     .eq("barcode", barcode)
+    .eq("pending_approval", false)
     .maybeSingle();
 
   if (!barcodeRow) {
@@ -327,30 +334,17 @@ export async function linkUnknownBarcodeAndCountAction(payload: {
     barcode,
     barcode_type: inferredType,
     is_primary: false,
+    pending_approval: true,
+    linked_by: operator.id,
+    linked_load_id: payload.load_id,
+    linked_scan_event_id: payload.event_id,
   });
 
   if (linkError && linkError.code !== "23505") {
     return { error: linkError.message };
   }
 
-  const { error: updateErr } = await supabase
-    .from("scan_events")
-    .update({
-      product_id: payload.product_id,
-      status: "matched",
-    })
-    .eq("id", payload.event_id);
-
-  if (updateErr) {
-    return { error: updateErr.message };
-  }
-
-  // Flag product for supervisor review when linked on-the-fly during scan (3.6)
-  await supabase
-    .from("products")
-    .update({ pending_review: true })
-    .eq("id", payload.product_id);
-
+  // 3.2 (v4): Keep scan_event as unknown_barcode (does NOT count) until supervisor approves the pending link
   const { data: product } = await supabase
     .from("products")
     .select("id, client_sku, name")
@@ -361,8 +355,8 @@ export async function linkUnknownBarcodeAndCountAction(payload: {
     load_id: payload.load_id,
     actor_id: operator.id,
     actor_name: operator.full_name,
-    event_type: "barcode_linked_in_scan",
-    description: `Código desconhecido ${barcode} vinculado a [${product?.client_sku ?? "-"}] ${product?.name ?? "Produto"} (marcado para revisão)`,
+    event_type: "barcode_link_pending",
+    description: `Vínculo pendente criado: código ${barcode} → [${product?.client_sku ?? "-"}] ${product?.name ?? "Produto"} (aguardando aprovação do supervisor, sem somar)`,
   });
 
   revalidatePath(`/loads/${payload.load_id}/scan`);
@@ -370,7 +364,7 @@ export async function linkUnknownBarcodeAndCountAction(payload: {
   revalidatePath("/catalog");
 
   return {
-    status: "matched" as const,
+    status: "pending_approval" as const,
     product,
   };
 }
@@ -432,7 +426,9 @@ export async function confirmBulkPalletAction(payload: {
     actor_id: operator.id,
     actor_name: operator.full_name,
     event_type: "pallet_bulk_confirmed",
-    description: `Palete ${payload.pallet_code} confirmado na etapa ${payload.stage} (${rows.reduce((a, r) => a + r.qty, 0)} cx)`,
+    description: `Palete ${payload.pallet_code} confirmado na etapa ${
+      STAGE_LABELS[payload.stage] ?? payload.stage
+    } (${rows.reduce((a, r) => a + r.qty, 0)} cx)`,
   });
 
   revalidatePath(`/loads/${payload.load_id}/scan`);
@@ -555,16 +551,53 @@ export async function approveEntireLoadVisuallyAction(payload: {
     .eq("stage", "destination")
     .eq("resolved", false);
 
-  // 3.1 (v3): Check if there are still open divergences (e.g. origin shortage) before marking completed
-  const { count: openDivCount } = await supabase
-    .from("divergences")
-    .select("id", { count: "exact", head: true })
-    .eq("load_id", payload.load_id)
-    .eq("resolved", false);
+  // 3.1 (v4): Reconcile full load before computing final status
+  const [{ data: expAll }, { data: scanAll }, { count: openDivCount }] =
+    await Promise.all([
+      supabase
+        .from("load_expected_items")
+        .select("product_id, pallet_code, expected_qty, products(client_sku, name)")
+        .eq("load_id", payload.load_id),
+      supabase
+        .from("scan_events")
+        .select("product_id, stage, pallet_code, qty, scan_mode, status, products(client_sku, name)")
+        .eq("load_id", payload.load_id)
+        .eq("status", "matched"),
+      supabase
+        .from("divergences")
+        .select("id", { count: "exact", head: true })
+        .eq("load_id", payload.load_id)
+        .eq("resolved", false),
+    ]);
+
+  const expRecords: ExpectedItemRecord[] = (expAll ?? []).map((item) => {
+    const prod = Array.isArray(item.products) ? item.products[0] : item.products;
+    return {
+      product_id: item.product_id,
+      client_sku: prod?.client_sku ?? "",
+      product_name: prod?.name ?? "Produto",
+      pallet_code: item.pallet_code,
+      expected_qty: item.expected_qty,
+    };
+  });
+  const scanRecords: ScanEventRecord[] = (scanAll ?? []).map((s) => {
+    const prod = Array.isArray(s.products) ? s.products[0] : s.products;
+    return {
+      product_id: s.product_id,
+      client_sku: prod?.client_sku ?? null,
+      product_name: prod?.name ?? null,
+      stage: s.stage as ScanStage,
+      pallet_code: s.pallet_code,
+      qty: s.qty,
+      scan_mode: (s.scan_mode as "box" | "pallet_bulk" | "visual_ok") ?? "box",
+      status: s.status,
+    };
+  });
+  const rec = reconcileLoad(expRecords, scanRecords);
 
   const finalStatus = computeFinalLoadStatus({
-    originDivergencesCount: 0,
-    destinationDivergencesCount: 0,
+    originDivergencesCount: rec.originDivergences.length,
+    destinationDivergencesCount: rec.destinationDivergences.length,
     openDivergencesCount: openDivCount ?? 0,
   });
 
@@ -636,12 +669,21 @@ export async function revertScanEventAction(loadId: string, eventId: string) {
     return { error: error.message };
   }
 
+  // 3.2 (v4): Remove any pending barcode link associated with this scan event (no catalog residue)
+  await supabase
+    .from("product_barcodes")
+    .delete()
+    .eq("linked_scan_event_id", eventId)
+    .eq("pending_approval", true);
+
   await recordLoadAudit(supabase, {
     load_id: loadId,
     actor_id: operator.id,
     actor_name: operator.full_name,
     event_type: "scan_reverted",
-    description: `Leitura desfeita (${evt.raw_barcode}, ${evt.qty} cx na etapa ${evt.stage})`,
+    description: `Leitura desfeita (${evt.raw_barcode}, ${evt.qty} cx na etapa ${
+      STAGE_LABELS[evt.stage] ?? evt.stage
+    })`,
   });
 
   revalidatePath(`/loads/${loadId}/scan`);
@@ -709,6 +751,7 @@ export async function recordUnexpectedBoxDecisionAction(payload: {
   event_id: string | null;
   raw_barcode: string;
   decision: "separate" | "call_supervisor";
+  stage?: ScanStage;
 }) {
   const supabase = await createClient();
   const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
@@ -722,6 +765,32 @@ export async function recordUnexpectedBoxDecisionAction(payload: {
       .update({ status: "reverted" })
       .eq("id", payload.event_id)
       .eq("load_id", payload.load_id);
+
+    if (payload.decision === "separate") {
+      await supabase
+        .from("product_barcodes")
+        .delete()
+        .eq("linked_scan_event_id", payload.event_id)
+        .eq("pending_approval", true);
+    }
+  }
+
+  const now = new Date();
+  const calledAt = new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(now);
+
+  if (payload.decision === "call_supervisor") {
+    await supabase.from("supervisor_calls").insert({
+      load_id: payload.load_id,
+      scan_event_id: payload.event_id,
+      raw_barcode: payload.raw_barcode,
+      stage: payload.stage ?? "destination",
+      called_by: operator.id,
+      called_by_name: operator.full_name,
+    });
   }
 
   await recordLoadAudit(supabase, {
@@ -735,10 +804,11 @@ export async function recordUnexpectedBoxDecisionAction(payload: {
     description:
       payload.decision === "separate"
         ? `Caixa fora da lista (${payload.raw_barcode}) separada sem somar`
-        : `Supervisor acionado para caixa fora da lista (${payload.raw_barcode})`,
+        : `Supervisor chamado às ${calledAt} para caixa fora da lista (${payload.raw_barcode})`,
   });
 
   revalidatePath(`/loads/${payload.load_id}/scan`);
   revalidatePath(`/loads/${payload.load_id}`);
-  return { success: true };
+  revalidatePath("/dashboard");
+  return { success: true, calledAt };
 }

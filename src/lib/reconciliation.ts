@@ -84,7 +84,7 @@ export function buildEffectiveExpectedForDestination(
   allScans: ScanEventRecord[]
 ): ExpectedItemRecord[] {
   const originScans = allScans.filter(
-    (s) => s.stage === "origin" && s.status !== "reverted" && Boolean(s.product_id)
+    (s) => s.stage === "origin" && s.status === "matched" && Boolean(s.product_id)
   );
 
   if (originScans.length === 0) {
@@ -151,7 +151,7 @@ export function buildStageScanSummary(
       : expected;
 
   const activeScans = scans.filter(
-    (s) => s.stage === stage && s.status !== "reverted" && Boolean(s.product_id)
+    (s) => s.stage === stage && s.status === "matched" && Boolean(s.product_id)
   );
 
   const palletScanMap = new Map<string, number>();
@@ -332,7 +332,7 @@ export function reconcileLoad(
   destinationDivergences: DivergenceDraft[];
 } {
   const validScans = scans.filter(
-    (s) => s.status !== "reverted" && Boolean(s.product_id)
+    (s) => s.status === "matched" && Boolean(s.product_id)
   );
 
   const hasExpectedList = expected.length > 0;

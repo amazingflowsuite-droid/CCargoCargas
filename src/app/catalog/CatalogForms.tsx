@@ -10,6 +10,8 @@ import {
   approveProductReviewAction,
   updateOperatorApprovalAction,
   toggleClientActiveAction,
+  approvePendingBarcodeAction,
+  rejectPendingBarcodeAction,
 } from "./actions";
 
 interface ClientItem {
@@ -422,5 +424,38 @@ export function ClientActiveToggle({
     >
       {active ? "Desativar" : "Reativar"}
     </button>
+  );
+}
+
+export function PendingBarcodeButtons({ barcodeId }: { barcodeId: string }) {
+  const [loading, setLoading] = useState(false);
+
+  return (
+    <div className="flex items-center gap-2 shrink-0">
+      <button
+        type="button"
+        disabled={loading}
+        onClick={async () => {
+          setLoading(true);
+          await approvePendingBarcodeAction(barcodeId);
+          setLoading(false);
+        }}
+        className="px-2.5 py-1 bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold rounded"
+      >
+        Aprovar Vínculo
+      </button>
+      <button
+        type="button"
+        disabled={loading}
+        onClick={async () => {
+          setLoading(true);
+          await rejectPendingBarcodeAction(barcodeId);
+          setLoading(false);
+        }}
+        className="px-2.5 py-1 bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA] text-xs font-semibold rounded"
+      >
+        Rejeitar
+      </button>
+    </div>
   );
 }

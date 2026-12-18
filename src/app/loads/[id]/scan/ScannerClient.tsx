@@ -47,6 +47,7 @@ interface LastFeedback {
   eventId: string | null;
   rawBarcode: string;
   palletCode: string | null;
+  productId: string | null;
   productName: string | null;
   sku: string | null;
 }
@@ -107,6 +108,7 @@ export function ScannerClient({
   existingPallets,
   catalogProducts,
   isSupervisor = false,
+  hasExistingDivergence = false,
   initialLastEvent = null,
 }: {
   loadId: string;
@@ -118,7 +120,12 @@ export function ScannerClient({
   existingPallets: string[];
   catalogProducts: CatalogProductOption[];
   isSupervisor?: boolean;
-  initialLastEvent?: { id: string; raw_barcode: string } | null;
+  hasExistingDivergence?: boolean;
+  initialLastEvent?: {
+    id: string;
+    raw_barcode: string;
+    product_id: string | null;
+  } | null;
 }) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -127,17 +134,20 @@ export function ScannerClient({
   const scanQueueRef = useRef<Array<{ code: string; fromCamera: boolean }>>([]);
   const isProcessingQueueRef = useRef(false);
   const [queuePendingCount, setQueuePendingCount] = useState(0);
-  const [optimisticDelta, setOptimisticDelta] = useState(0);
+  const [optimisticItemDeltas, setOptimisticItemDeltas] = useState<
+    Record<string, number>
+  >({});
   const [lastUndoableEvent, setLastUndoableEvent] = useState<{
     id: string;
     raw_barcode: string;
+    product_id: string | null;
   } | null>(initialLastEvent);
   const [confirmVisualItem, setConfirmVisualItem] =
     useState<StageScanSummaryItem | null>(null);
 
   // Sync server props back to optimistic state when RSC refreshes
   useEffect(() => {
-    setOptimisticDelta(0);
+    setOptimisticItemDeltas({});
   }, [items]);
 
   useEffect(() => {
@@ -275,11 +285,18 @@ export function ScannerClient({
         } else if (res.status === "matched") {
           playBeep("ok");
           if (navigator.vibrate) navigator.vibrate(60);
-          setOptimisticDelta((d) => d + 1);
+          if (res.product?.id) {
+            const pid = res.product.id;
+            setOptimisticItemDeltas((prev) => ({
+              ...prev,
+              [pid]: (prev[pid] ?? 0) + 1,
+            }));
+          }
           if (res.eventId) {
             setLastUndoableEvent({
               id: res.eventId,
               raw_barcode: res.rawBarcode ?? code,
+              product_id: res.product?.id ?? null,
             });
           }
           setFeedback({
@@ -287,24 +304,20 @@ export function ScannerClient({
             eventId: res.eventId ?? null,
             rawBarcode: res.rawBarcode ?? code,
             palletCode: res.palletCode ?? null,
+            productId: res.product?.id ?? null,
             productName: res.product?.name ?? null,
             sku: res.product?.client_sku ?? null,
           });
         } else if (res.status === "unexpected") {
           playBeep("warn");
           if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
-          setOptimisticDelta((d) => d + 1);
-          if (res.eventId) {
-            setLastUndoableEvent({
-              id: res.eventId,
-              raw_barcode: res.rawBarcode ?? code,
-            });
-          }
+          // 3.2 (v4): Do NOT sum known product outside load before operator decision!
           setFeedback({
             status: "unexpected",
             eventId: res.eventId ?? null,
             rawBarcode: res.rawBarcode ?? code,
             palletCode: res.palletCode ?? null,
+            productId: res.product?.id ?? null,
             productName: res.product?.name ?? null,
             sku: res.product?.client_sku ?? null,
           });
@@ -316,6 +329,7 @@ export function ScannerClient({
             eventId: res.eventId ?? null,
             rawBarcode: res.rawBarcode ?? code,
             palletCode: res.palletCode ?? null,
+            productId: null,
             productName: null,
             sku: null,
           });
@@ -459,7 +473,10 @@ export function ScannerClient({
       setScanError(res.error);
     } else {
       playBeep("ok");
-      setOptimisticDelta((d) => d + qtyCheck.value);
+      setOptimisticItemDeltas((prev) => ({
+        ...prev,
+        [batchProductId]: (prev[batchProductId] ?? 0) + qtyCheck.value,
+      }));
       setToastMsg(
         `Lote de ${qtyCheck.value} cx adicionado ao palete ${activePallet}.`
       );
@@ -474,12 +491,16 @@ export function ScannerClient({
 
   const handleUndo = async () => {
     const targetEventId = feedback?.eventId ?? lastUndoableEvent?.id ?? null;
-    const isUnknown = feedback?.status === "unknown_barcode";
+    const isUnknownOrUnexpected =
+      feedback?.status === "unknown_barcode" ||
+      feedback?.status === "unexpected";
+    const targetProductId =
+      feedback?.productId ?? lastUndoableEvent?.product_id ?? null;
     const undoneCode =
       feedback?.rawBarcode ?? lastUndoableEvent?.raw_barcode ?? "última leitura";
 
     if (!targetEventId) {
-      if (isUnknown) {
+      if (isUnknownOrUnexpected) {
         setFeedback(null);
         setToastMsg(`Código ${undoneCode} descartado.`);
       } else {
@@ -493,16 +514,19 @@ export function ScannerClient({
     const res = await revertScanEventAction(loadId, targetEventId);
     if (res && "error" in res && res.error) {
       setScanError(res.error);
-      if (isUnknown) setFeedback(null);
+      if (isUnknownOrUnexpected) setFeedback(null);
     } else {
-      if (!isUnknown) {
-        setOptimisticDelta((d) => d - 1);
+      if (!isUnknownOrUnexpected && targetProductId) {
+        setOptimisticItemDeltas((prev) => ({
+          ...prev,
+          [targetProductId]: (prev[targetProductId] ?? 0) - 1,
+        }));
       }
       setFeedback(null);
       setLastUndoableEvent(null);
       setToastMsg(
-        isUnknown
-          ? `Código desconhecido ${undoneCode} descartado sem somar.`
+        isUnknownOrUnexpected
+          ? `Leitura ${undoneCode} descartada sem somar.`
           : `Leitura de ${undoneCode} desfeita (-1) e total atualizado.`
       );
       router.refresh();
@@ -515,24 +539,23 @@ export function ScannerClient({
     if (!feedback) return;
     setBusy(true);
     setScanError(null);
-    const wasCounted = feedback.status === "unexpected";
     const res = await recordUnexpectedBoxDecisionAction({
       load_id: loadId,
       event_id: feedback.eventId,
       raw_barcode: feedback.rawBarcode,
       decision,
+      stage,
     });
     if (res && "error" in res && res.error) {
       setScanError(res.error);
     } else {
-      if (wasCounted) {
-        setOptimisticDelta((d) => d - 1);
-      }
       setFeedback(null);
       setToastMsg(
         decision === "separate"
           ? `Caixa ${feedback.rawBarcode} marcada para separação (não somada).`
-          : `Supervisor acionado para a caixa ${feedback.rawBarcode} (registrado na auditoria).`
+          : `Supervisor chamado às ${res.calledAt ?? ""} para a caixa ${
+              feedback.rawBarcode
+            } (registrado na auditoria e na fila).`
       );
       router.refresh();
     }
@@ -543,6 +566,7 @@ export function ScannerClient({
   const handleQuickLink = async () => {
     if (!feedback?.eventId || !linkProductId) return;
     setBusy(true);
+    setScanError(null);
     const res = await linkUnknownBarcodeAndCountAction({
       load_id: loadId,
       client_id: clientId,
@@ -551,30 +575,66 @@ export function ScannerClient({
       raw_barcode: feedback.rawBarcode,
     });
 
-    if (!("error" in res) && res.product) {
-      playBeep("ok");
-      setFeedback({
-        status: res.status,
-        eventId: feedback.eventId,
-        rawBarcode: feedback.rawBarcode,
-        palletCode: feedback.palletCode,
-        productName: res.product.name,
-        sku: res.product.client_sku,
-      });
+    if ("error" in res && res.error) {
+      setScanError(res.error);
+    } else {
+      playBeep("warn");
+      setFeedback(null);
       setLinkProductId("");
+      setToastMsg(
+        `Vínculo pendente criado para ${feedback.rawBarcode} → ${
+          res.product?.name ?? "Produto"
+        }. A caixa não foi somada e aguarda aprovação do supervisor no Catálogo.`
+      );
+      router.refresh();
     }
     setBusy(false);
     inputRef.current?.focus();
   };
 
+  // 3.3 (v4): Derive item rows, header total, and remaining counts from the exact same source
+  const displayItems: StageScanSummaryItem[] = (() => {
+    const remainingDeltas = { ...optimisticItemDeltas };
+    const nextItems = items.map((item) => {
+      const d = remainingDeltas[item.product_id] ?? 0;
+      if (d === 0) return item;
+      const nextQty = Math.max(0, item.scanned_qty + d);
+      const consumed = nextQty - item.scanned_qty;
+      remainingDeltas[item.product_id] = d - consumed;
+      return { ...item, scanned_qty: nextQty };
+    });
+
+    for (const [pid, delta] of Object.entries(remainingDeltas)) {
+      if (delta > 0) {
+        const prod = catalogProducts.find((p) => p.id === pid);
+        nextItems.push({
+          product_id: pid,
+          client_sku: prod?.client_sku ?? pid.slice(0, 6),
+          product_name: prod?.name ?? "Produto bipado",
+          pallet_code: stage === "origin" ? activePallet : null,
+          expected_qty: 0,
+          scanned_qty: delta,
+          is_unexpected: false,
+          pallets:
+            stage === "origin"
+              ? [{ pallet_code: activePallet, qty: delta }]
+              : [],
+        });
+      }
+    }
+    return nextItems;
+  })();
+
   const pallets = Array.from(
     new Set(
-      items.map((i) => i.pallet_code).filter((p): p is string => Boolean(p))
+      displayItems
+        .map((i) => i.pallet_code)
+        .filter((p): p is string => Boolean(p))
     )
   );
 
   const handleConfirmPallet = async (palletCode: string) => {
-    const palletItems = items
+    const palletItems = displayItems
       .filter((i) => i.pallet_code === palletCode)
       .map((i) => ({
         product_id: i.product_id,
@@ -626,7 +686,7 @@ export function ScannerClient({
     inputRef.current?.focus();
   };
 
-  const pendingDestinationItems = items
+  const pendingDestinationItems = displayItems
     .map((i) => ({
       product_id: i.product_id,
       pallet_code: i.pallet_code,
@@ -639,9 +699,14 @@ export function ScannerClient({
     0
   );
 
-  const serverScannedBoxes = items.reduce((acc, i) => acc + i.scanned_qty, 0);
-  const totalScannedBoxes = Math.max(0, serverScannedBoxes + optimisticDelta);
-  const totalExpectedBoxes = items.reduce((acc, i) => acc + i.expected_qty, 0);
+  const totalScannedBoxes = displayItems.reduce(
+    (acc, i) => acc + i.scanned_qty,
+    0
+  );
+  const totalExpectedBoxes = displayItems.reduce(
+    (acc, i) => acc + i.expected_qty,
+    0
+  );
 
   const handleConfirmAllVisually = async () => {
     setBusy(true);
@@ -652,7 +717,7 @@ export function ScannerClient({
     setBusy(false);
   };
 
-  const filteredItems = items.filter((item) => {
+  const filteredItems = displayItems.filter((item) => {
     if (!searchFilter.trim()) return true;
     const q = searchFilter.toLowerCase();
     const matchesText =
@@ -755,40 +820,63 @@ export function ScannerClient({
       )}
 
       {/* ETAPA 2 (DESTINO): BOTÃO "ESTÁ TUDO CERTO — DAR OK VISUAL NA CARGA TODA" (US-16) */}
-      {stage === "destination" && items.length > 0 && totalPendingBoxes > 0 && (
-        <section className="bg-[#F0FDFA] border border-[#99F6E4] rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-subtle">
-          <div className="space-y-0.5">
-            <p className="text-xs font-bold text-[#0F766E] uppercase tracking-wider">
-              Carga chegou organizada e conferida no olho?
-            </p>
-            <p className="text-xs text-[#1C1917]">
-              Você pode aprovar visualmente as{" "}
-              <strong className="font-mono">{totalPendingBoxes} caixas</strong>{" "}
-              restantes sem precisar bipar uma por uma.
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => setConfirmVisualModalOpen(true)}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-bold rounded-md shadow-sm transition-colors shrink-0"
-          >
-            <ShieldCheck className="w-4 h-4" />
-            Está Tudo Certo — Dar OK na Carga Toda
-          </button>
-        </section>
-      )}
+      {stage === "destination" &&
+        displayItems.length > 0 &&
+        totalPendingBoxes > 0 && (
+          <section className="bg-[#F0FDFA] border border-[#99F6E4] rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-subtle">
+            <div className="space-y-0.5">
+              <p className="text-xs font-bold text-[#0F766E] uppercase tracking-wider">
+                {hasExistingDivergence
+                  ? "Carga com divergência registrada — conferência visual"
+                  : "Carga chegou organizada e conferida no olho?"}
+              </p>
+              <p className="text-xs text-[#1C1917]">
+                Você pode aprovar visualmente as{" "}
+                <strong className="font-mono">{totalPendingBoxes} caixas</strong>{" "}
+                restantes sem precisar bipar uma por uma.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmVisualModalOpen(true)}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-bold rounded-md shadow-sm transition-colors shrink-0"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              {hasExistingDivergence
+                ? "Dar OK Visual nas Restantes (c/ Divergência)"
+                : "Está Tudo Certo — Dar OK na Carga Toda"}
+            </button>
+          </section>
+        )}
 
-      {/* MODAL DE TRAVA DE SEGURANÇA DA APROVAÇÃO VISUAL COMPLETA (US-16) */}
+      {/* MODAL DE TRAVA DE SEGURANÇA DA APROVAÇÃO VISUAL COMPLETA (US-16 & 3.2 v4) */}
       {confirmVisualModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white border border-[#E7E5E4] rounded-lg max-w-md w-full p-6 shadow-floating space-y-4">
-            <div className="flex items-center gap-2.5 text-[#059669]">
-              <ShieldCheck className="w-6 h-6 shrink-0" />
+            <div
+              className={`flex items-center gap-2.5 ${
+                hasExistingDivergence ? "text-[#B45309]" : "text-[#059669]"
+              }`}
+            >
+              {hasExistingDivergence ? (
+                <AlertTriangle className="w-6 h-6 shrink-0" />
+              ) : (
+                <ShieldCheck className="w-6 h-6 shrink-0" />
+              )}
               <h3 className="font-serif text-lg font-bold text-[#1C1917]">
-                Confirmar Carga Completa?
+                {hasExistingDivergence
+                  ? "Confirmar Conferência Visual (Carga com Divergência)?"
+                  : "Confirmar Carga Completa?"}
               </h3>
             </div>
+            {hasExistingDivergence && (
+              <div className="p-3 rounded bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] font-medium">
+                Atenção: esta carga já possui divergência registrada. A
+                confirmação visual encerrará a descarga mantendo o status{" "}
+                <strong>Com Divergência</strong> para tratativa da supervisão.
+              </div>
+            )}
             <p className="text-sm text-[#57534E] leading-relaxed">
               Você está declarando que conferiu visualmente e estão presentes todas as{" "}
               <strong className="text-[#1C1917] font-mono">
@@ -814,30 +902,38 @@ export function ScannerClient({
                 type="button"
                 disabled={busy}
                 onClick={handleConfirmAllVisually}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold"
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-white text-xs font-bold ${
+                  hasExistingDivergence
+                    ? "bg-[#D97706] hover:bg-[#B45309]"
+                    : "bg-[#059669] hover:bg-[#047857]"
+                }`}
               >
                 {busy ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <CheckCircle2 className="w-4 h-4" />
                 )}
-                Sim, Confirmar Tudo Certo
+                {hasExistingDivergence
+                  ? "Confirmar Conferência Visual"
+                  : "Sim, Confirmar Tudo Certo"}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* HID Focus Loss Warning (US-06) */}
+      {/* HID Focus Loss Warning (US-06) — fixed at bottom to prevent layout shift on button clicks */}
       {showFocusWarning && (
-        <button
-          type="button"
-          onClick={() => inputRef.current?.focus()}
-          className="w-full py-2.5 px-4 rounded-md bg-[#FEF3C7] border border-[#F59E0B] text-[#92400E] text-xs font-semibold flex items-center justify-center gap-2 animate-pulse"
-        >
-          <Radio className="w-4 h-4" />
-          Leitor Bluetooth/USB fora de foco — Toque aqui para reativar a bipagem
-        </button>
+        <div className="fixed bottom-4 left-4 right-4 z-30 max-w-xl mx-auto">
+          <button
+            type="button"
+            onClick={() => inputRef.current?.focus()}
+            className="w-full py-2.5 px-4 rounded-md bg-[#FEF3C7] border border-[#F59E0B] text-[#92400E] text-xs font-semibold flex items-center justify-center gap-2 shadow-floating"
+          >
+            <Radio className="w-4 h-4" />
+            Leitor Bluetooth/USB fora de foco — Toque aqui para reativar a bipagem
+          </button>
+        </div>
       )}
 
       {/* Camera Fallback (US-08) */}
@@ -887,6 +983,7 @@ export function ScannerClient({
           <button
             type="button"
             disabled={busy}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={handleUndo}
             className="min-h-[48px] inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white text-xs sm:text-sm font-bold rounded-md border border-white/20"
           >
@@ -1069,7 +1166,7 @@ export function ScannerClient({
                           : ""
                       }`
                     : feedback.status === "unexpected"
-                    ? "Produto não constava na lista (+1 Sobra)"
+                    ? "Produto conhecido fora da lista (não somado)"
                     : "Esta caixa não está na lista desta carga."}
                 </span>
               </div>
@@ -1087,6 +1184,7 @@ export function ScannerClient({
               <button
                 type="button"
                 disabled={busy}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={handleUndo}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white border border-current rounded-md text-xs font-semibold shrink-0"
               >
@@ -1146,7 +1244,7 @@ export function ScannerClient({
                   className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#0F172A] text-white text-xs font-semibold rounded-md disabled:opacity-50"
                 >
                   <Link2 className="w-3.5 h-3.5" />
-                  Vincular e Somar +1
+                  Vincular p/ Aprovação (sem somar)
                 </button>
               </div>
             )}
@@ -1162,7 +1260,7 @@ export function ScannerClient({
           </div>
           <div className="flex flex-wrap gap-2">
             {pallets.map((pallet) => {
-              const pItems = items.filter((i) => i.pallet_code === pallet);
+              const pItems = displayItems.filter((i) => i.pallet_code === pallet);
               const totalExp = pItems.reduce((acc, i) => acc + i.expected_qty, 0);
               const totalScan = pItems.reduce((acc, i) => acc + i.scanned_qty, 0);
               const done = totalScan >= totalExp;
@@ -1192,7 +1290,7 @@ export function ScannerClient({
                 Confirmar recebimento do Palete {confirmPalletCode}?
               </p>
               <ul className="space-y-1 text-[#57534E]">
-                {items
+                {displayItems
                   .filter((i) => i.pallet_code === confirmPalletCode)
                   .map((i) => (
                     <li key={i.product_id} className="font-mono">
@@ -1237,9 +1335,9 @@ export function ScannerClient({
             {totalScannedBoxes}
             {totalExpectedBoxes > 0 ? ` / ${totalExpectedBoxes}` : ""} caixas
           </strong>{" "}
-          ({items.length} linhas)
+          ({displayItems.length} linhas)
         </div>
-        {items.length > 0 && (
+        {displayItems.length > 0 && (
           <div className="relative sm:w-72">
             <Search className="w-3.5 h-3.5 text-[#78716C] absolute left-3 top-2.5" />
             <input
@@ -1256,7 +1354,7 @@ export function ScannerClient({
       <section className="bg-white border border-[#E7E5E4] rounded-lg divide-y divide-[#E7E5E4] shadow-subtle">
         {filteredItems.length === 0 ? (
           <div className="p-6 text-center text-sm text-[#57534E]">
-            {items.length === 0
+            {displayItems.length === 0
               ? `Nenhuma caixa bipada ainda. Selecione o palete (${activePallet}) e bipe a primeira caixa.`
               : "Nenhum item encontrado para esse filtro."}
           </div>

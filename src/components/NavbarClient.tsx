@@ -14,19 +14,13 @@ import {
 } from "lucide-react";
 import { CCargoLogo } from "@/components/ui/CCargoLogo";
 import { createClient } from "@/lib/supabase/client";
+import { ROLE_LABELS } from "@/lib/load-state-machine";
 
 interface NavbarClientProps {
   userEmail: string | null;
   fullName: string | null;
   role: string | null;
 }
-
-const ROLE_LABELS: Record<string, string> = {
-  admin: "Admin",
-  supervisor: "Supervisor",
-  conferente_origem: "Origem",
-  conferente_destino: "Destino",
-};
 
 export const NavbarClient: React.FC<NavbarClientProps> = ({
   userEmail,
@@ -131,7 +125,10 @@ export const NavbarClient: React.FC<NavbarClientProps> = ({
 
             <div className="flex items-center gap-1.5 pl-2 border-l border-[#E7E5E4]">
               <div className="text-right">
-                <div className="text-[11px] sm:text-xs font-bold text-[#1C1917] leading-tight max-w-[90px] sm:max-w-[150px] truncate">
+                <div
+                  title={fullName || userEmail || ""}
+                  className="text-[11px] sm:text-xs font-bold text-[#1C1917] leading-tight max-w-[140px] sm:max-w-none break-words"
+                >
                   {fullName || userEmail}
                 </div>
                 <div className="text-[10px] font-semibold uppercase tracking-wider flex items-center justify-end gap-1">

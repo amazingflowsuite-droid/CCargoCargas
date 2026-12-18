@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { getAuthenticatedOperator } from "@/lib/audit";
+import { getAuthenticatedOperator, recordLoadAudit } from "@/lib/audit";
 import { isSupervisorRole } from "@/lib/load-state-machine";
 import { validateBarcode } from "@/lib/validations";
 import type { BarcodeType } from "@/lib/types";
@@ -287,5 +287,115 @@ export async function updateOperatorApprovalAction(
 
   if (error) return { error: error.message };
   revalidatePath("/catalog");
+  return { success: true };
+}
+
+export async function approvePendingBarcodeAction(barcodeId: string) {
+  const supabase = await createClient();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) return { error: authErr ?? "Usuário não autenticado." };
+  if (!isSupervisorRole(operator.role)) {
+    return {
+      error: "Apenas supervisores ou administradores podem aprovar vínculos.",
+    };
+  }
+
+  const { data: bc } = await supabase
+    .from("product_barcodes")
+    .select("id, product_id, barcode, linked_load_id, linked_scan_event_id")
+    .eq("id", barcodeId)
+    .eq("pending_approval", true)
+    .maybeSingle();
+
+  if (!bc) {
+    return { error: "Vínculo pendente não encontrado." };
+  }
+
+  const { error } = await supabase
+    .from("product_barcodes")
+    .update({ pending_approval: false })
+    .eq("id", barcodeId);
+
+  if (error) return { error: error.message };
+
+  if (bc.linked_scan_event_id) {
+    await supabase
+      .from("scan_events")
+      .update({
+        product_id: bc.product_id,
+        status: "matched",
+      })
+      .eq("id", bc.linked_scan_event_id)
+      .neq("status", "reverted");
+  }
+
+  if (bc.linked_load_id) {
+    await recordLoadAudit(supabase, {
+      load_id: bc.linked_load_id,
+      actor_id: operator.id,
+      actor_name: operator.full_name,
+      event_type: "barcode_link_approved",
+      description: `Vínculo do código ${bc.barcode} aprovado pela supervisão (caixa contabilizada)`,
+    });
+    revalidatePath(`/loads/${bc.linked_load_id}`);
+    revalidatePath(`/loads/${bc.linked_load_id}/scan`);
+  }
+
+  revalidatePath("/catalog");
+  revalidatePath("/lookup");
+  revalidatePath("/dashboard");
+  return { success: true };
+}
+
+export async function rejectPendingBarcodeAction(barcodeId: string) {
+  const supabase = await createClient();
+  const { operator, error: authErr } = await getAuthenticatedOperator(supabase);
+  if (!operator) return { error: authErr ?? "Usuário não autenticado." };
+  if (!isSupervisorRole(operator.role)) {
+    return {
+      error: "Apenas supervisores ou administradores podem rejeitar vínculos.",
+    };
+  }
+
+  const { data: bc } = await supabase
+    .from("product_barcodes")
+    .select("id, barcode, linked_load_id, linked_scan_event_id")
+    .eq("id", barcodeId)
+    .eq("pending_approval", true)
+    .maybeSingle();
+
+  if (!bc) {
+    return { error: "Vínculo pendente não encontrado." };
+  }
+
+  const { error } = await supabase
+    .from("product_barcodes")
+    .delete()
+    .eq("id", barcodeId)
+    .eq("pending_approval", true);
+
+  if (error) return { error: error.message };
+
+  if (bc.linked_scan_event_id) {
+    await supabase
+      .from("scan_events")
+      .update({ status: "reverted", product_id: null })
+      .eq("id", bc.linked_scan_event_id);
+  }
+
+  if (bc.linked_load_id) {
+    await recordLoadAudit(supabase, {
+      load_id: bc.linked_load_id,
+      actor_id: operator.id,
+      actor_name: operator.full_name,
+      event_type: "barcode_link_rejected",
+      description: `Vínculo pendente do código ${bc.barcode} rejeitado e removido do catálogo`,
+    });
+    revalidatePath(`/loads/${bc.linked_load_id}`);
+    revalidatePath(`/loads/${bc.linked_load_id}/scan`);
+  }
+
+  revalidatePath("/catalog");
+  revalidatePath("/lookup");
   return { success: true };
 }

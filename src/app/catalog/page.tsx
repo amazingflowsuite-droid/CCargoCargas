@@ -1,8 +1,12 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { isSupervisorRole } from "@/lib/load-state-machine";
-import { ArrowLeft, Barcode, ShieldCheck, Building2 } from "lucide-react";
+import {
+  BARCODE_TYPE_LABELS,
+  isSupervisorRole,
+  ROLE_LABELS,
+} from "@/lib/load-state-machine";
+import { ArrowLeft, Barcode, ShieldCheck, Building2, Link2 } from "lucide-react";
 import {
   NewClientForm,
   NewProductForm,
@@ -10,6 +14,7 @@ import {
   OperatorApprovalButtons,
   ProductGovernanceButtons,
   ClientActiveToggle,
+  PendingBarcodeButtons,
 } from "./CatalogForms";
 
 export default async function CatalogPage() {
@@ -33,24 +38,37 @@ export default async function CatalogPage() {
     redirect("/dashboard");
   }
 
-  const [{ data: clients }, { data: products }, { data: profiles }] =
-    await Promise.all([
-      supabase.from("clients").select("id, name, code, active").order("name"),
-      supabase
-        .from("products")
-        .select(
-          "id, client_id, client_sku, name, unit_measure, active, pending_review, clients(name, code), product_barcodes(id, barcode, barcode_type, is_primary)"
-        )
-        .order("created_at", { ascending: false })
-        .limit(150),
-      isSupervisor
-        ? supabase
-            .from("profiles")
-            .select("id, full_name, email, role, active, approval_status, created_at")
-            .order("created_at", { ascending: false })
-            .limit(50)
-        : Promise.resolve({ data: null }),
-    ]);
+  const [
+    { data: clients },
+    { data: products },
+    { data: profiles },
+    { data: pendingBarcodes },
+  ] = await Promise.all([
+    supabase.from("clients").select("id, name, code, active").order("name"),
+    supabase
+      .from("products")
+      .select(
+        "id, client_id, client_sku, name, unit_measure, active, pending_review, clients(name, code), product_barcodes(id, barcode, barcode_type, is_primary, pending_approval)"
+      )
+      .order("created_at", { ascending: false })
+      .limit(150),
+    isSupervisor
+      ? supabase
+          .from("profiles")
+          .select("id, full_name, email, role, active, approval_status, created_at")
+          .order("created_at", { ascending: false })
+          .limit(50)
+      : Promise.resolve({ data: null }),
+    isSupervisor
+      ? supabase
+          .from("product_barcodes")
+          .select(
+            "id, barcode, barcode_type, created_at, products(client_sku, name), clients(code, name)"
+          )
+          .eq("pending_approval", true)
+          .order("created_at", { ascending: false })
+      : Promise.resolve({ data: null }),
+  ]);
 
   const activeClients = (clients ?? []).filter((c) => c.active);
 
@@ -96,7 +114,7 @@ export default async function CatalogPage() {
                   )}
                   <div className="flex items-center gap-2 mt-0.5">
                     <span className="font-mono text-[11px] text-[#57534E]">
-                      Perfil: {p.role}
+                      Perfil: {ROLE_LABELS[p.role] ?? p.role}
                     </span>
                     <span
                       className={`px-1.5 py-0.5 text-[10px] font-bold rounded ${
@@ -122,6 +140,50 @@ export default async function CatalogPage() {
                 />
               </div>
             ))}
+          </div>
+        </section>
+      )}
+
+      {/* VÍNCULOS DE CÓDIGO PENDENTES DE APROVAÇÃO (3.2 v4) */}
+      {isSupervisor && pendingBarcodes && pendingBarcodes.length > 0 && (
+        <section className="bg-[#FFFBEB] border border-[#FDE68A] rounded-lg p-5 shadow-subtle space-y-3">
+          <div className="flex items-center gap-2 text-sm font-bold text-[#92400E]">
+            <Link2 className="w-4 h-4" />
+            <h2>
+              Vínculos de Código Aguardando Aprovação ({pendingBarcodes.length})
+            </h2>
+          </div>
+          <div className="divide-y divide-[#FDE68A]">
+            {pendingBarcodes.map((pb) => {
+              const prod = Array.isArray(pb.products)
+                ? pb.products[0]
+                : pb.products;
+              const cli = Array.isArray(pb.clients)
+                ? pb.clients[0]
+                : pb.clients;
+              return (
+                <div
+                  key={pb.id}
+                  className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <span className="font-mono font-bold text-[#1C1917]">
+                      {pb.barcode}
+                    </span>{" "}
+                    <span className="text-[#57534E]">
+                      ({BARCODE_TYPE_LABELS[pb.barcode_type] ?? pb.barcode_type})
+                    </span>{" "}
+                    →{" "}
+                    <strong>
+                      {cli?.code ? `[${cli.code}] ` : ""}
+                      {prod?.client_sku ? `[SKU ${prod.client_sku}] ` : ""}
+                      {prod?.name ?? "Produto"}
+                    </strong>
+                  </div>
+                  <PendingBarcodeButtons barcodeId={pb.id} />
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
@@ -167,7 +229,7 @@ export default async function CatalogPage() {
               ? product.clients[0]
               : product.clients;
             const barcodes = Array.isArray(product.product_barcodes)
-              ? product.product_barcodes
+              ? product.product_barcodes.filter((bc) => !bc.pending_approval)
               : [];
 
             return (
@@ -206,7 +268,9 @@ export default async function CatalogPage() {
                         className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-mono bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0] rounded-sm"
                       >
                         <Barcode className="w-3 h-3" />
-                        {bc.barcode} ({bc.barcode_type})
+                        {bc.barcode} (
+                        {BARCODE_TYPE_LABELS[bc.barcode_type] ?? bc.barcode_type}
+                        )
                       </span>
                     ))}
                   </div>

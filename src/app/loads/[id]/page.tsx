@@ -6,7 +6,10 @@ import {
   type ExpectedItemRecord,
   type ScanEventRecord,
 } from "@/lib/reconciliation";
-import { canScanStage, LOAD_STATUS_LABELS } from "@/lib/load-state-machine";
+import {
+  canScanStage,
+  deriveLoadPresentation,
+} from "@/lib/load-state-machine";
 import type { LoadStatus, ScanMode, ScanStage } from "@/lib/types";
 import {
   ArrowLeft,
@@ -25,16 +28,6 @@ import {
   ResolveDivergenceButton,
   LoadGovernancePanel,
 } from "./LoadStageActions";
-
-const STATUS_CLASSES: Record<string, string> = {
-  draft: "bg-[#F5F5F4] text-[#57534E] border-[#D6D3D1]",
-  origin_checking: "bg-[#FEF3C7] text-[#B45309] border-[#FDE68A]",
-  in_transit: "bg-[#F0F9FF] text-[#0369A1] border-[#BAE6FD]",
-  dest_checking: "bg-[#FEF3C7] text-[#B45309] border-[#FDE68A]",
-  completed: "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]",
-  divergent: "bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]",
-  cancelled: "bg-[#F5F5F4] text-[#78716C] border-[#D6D3D1] line-through",
-};
 
 function formatDateTimeSP(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -78,7 +71,7 @@ export default async function LoadDetailPage({
     supabase
       .from("loads")
       .select(
-        "id, client_id, load_code, origin_name, destination_name, vehicle_plate, driver_name, status, manifest_photo_url, dispatched_at, received_at, cancelled_at, cancel_reason, paper_checked_at, paper_shortcut_used, pallet_seals, origin_notes, receiving_notes, created_at, clients(name, code)"
+        "id, client_id, load_code, origin_name, destination_name, vehicle_plate, driver_name, status, manifest_photo_url, dispatched_at, received_at, cancelled_at, cancel_reason, paper_checked_at, paper_shortcut_used, no_paper_exception, no_paper_authorized_name, no_paper_reason, pallet_seals, origin_notes, receiving_notes, created_at, clients(name, code)"
       )
       .eq("id", id)
       .single(),
@@ -180,13 +173,24 @@ export default async function LoadDetailPage({
   const clientInfo = Array.isArray(load.clients)
     ? load.clients[0]
     : load.clients;
-  const hasOpenDivergence = (divergences ?? []).some((d) => !d.resolved);
-  const effectiveStatus: LoadStatus =
-    loadStatus === "completed" && hasOpenDivergence ? "divergent" : loadStatus;
-  const statusLabel = LOAD_STATUS_LABELS[effectiveStatus] ?? effectiveStatus;
-  const statusClass =
-    STATUS_CLASSES[effectiveStatus] ??
-    "bg-[#F5F5F4] text-[#1C1917] border-[#D6D3D1]";
+  const openDivergencesCount = (divergences ?? []).filter(
+    (d) => !d.resolved
+  ).length;
+  const resolvedDivergencesCount = (divergences ?? []).filter(
+    (d) => d.resolved
+  ).length;
+  const presentation = deriveLoadPresentation({
+    status: loadStatus,
+    hasExpectedList: reconciliation.hasExpectedList,
+    originDivergencesCount: reconciliation.originDivergences.length,
+    destinationDivergencesCount: reconciliation.destinationDivergences.length,
+    openDivergencesCount,
+    resolvedDivergencesCount,
+    noPaperException: Boolean(load.no_paper_exception),
+    paperShortcutUsed: Boolean(load.paper_shortcut_used),
+  });
+  const statusLabel = presentation.label;
+  const statusClass = presentation.badgeClass;
 
   let manifestSignedUrl: string | null = null;
   if (load.manifest_photo_url) {
@@ -329,17 +333,27 @@ export default async function LoadDetailPage({
               : "Aguardando leituras"}
           </strong>
         </span>
-        {load.paper_checked_at && (
+        {load.no_paper_exception ? (
           <>
             <span className="text-[#D6D3D1]">|</span>
-            <span>
-              Papel conferido em{" "}
-              <strong className="text-[#1C1917]">
-                {formatDateTimeSP(load.paper_checked_at)}
-              </strong>
-              {load.paper_shortcut_used && " (via atalho)"}
+            <span className="text-[#5B21B6]">
+              Exceção sem papel autorizada por{" "}
+              <strong>{load.no_paper_authorized_name || "Operador"}</strong>
+              {load.no_paper_reason ? ` (${load.no_paper_reason})` : ""}
             </span>
           </>
+        ) : (
+          load.paper_checked_at && (
+            <>
+              <span className="text-[#D6D3D1]">|</span>
+              <span>
+                Papel conferido em{" "}
+                <strong className="text-[#1C1917]">
+                  {formatDateTimeSP(load.paper_checked_at)}
+                </strong>
+              </span>
+            </>
+          )
         )}
         {reconciliation.totalDestinationBoxes > 0 && (
           <>

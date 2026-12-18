@@ -95,28 +95,31 @@ export function OriginPaperReportPanel({
   ];
 
   const allPaperFilled =
+    usedShortcut ||
     combinedRows.length === 0 ||
     combinedRows.every((item) => {
       const raw = (paperQuantities[item.product_id] ?? "").trim();
       return raw !== "" && /^\d+$/.test(raw);
     });
 
-  const hasAnyDiff = combinedRows.some((item) => {
-    const raw = (paperQuantities[item.product_id] ?? "").trim();
-    if (raw === "" || !/^\d+$/.test(raw)) return false;
-    return Number(raw) !== item.origin_qty;
-  });
+  const hasAnyDiff =
+    !usedShortcut &&
+    combinedRows.some((item) => {
+      const raw = (paperQuantities[item.product_id] ?? "").trim();
+      if (raw === "" || !/^\d+$/.test(raw)) return false;
+      return Number(raw) !== item.origin_qty;
+    });
 
   const handleCopyScannedShortcut = () => {
-    const next: Record<string, string> = { ...paperQuantities };
-    for (const r of rows) {
-      next[r.product_id] = String(r.origin_qty);
-    }
-    setPaperQuantities(next);
-    setUsedShortcut(true);
-    setMessage(
-      "Quantidades bipadas copiadas para conferência (uso do atalho será registrado na auditoria)."
-    );
+    setUsedShortcut((prev) => {
+      const next = !prev;
+      setMessage(
+        next
+          ? "Modo 'Sem papel (exceção)' selecionado: nenhuma quantidade do papel será fabricada e a ausência será registrada na auditoria."
+          : null
+      );
+      return next;
+    });
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -194,16 +197,20 @@ export function OriginPaperReportPanel({
     }
 
     setLoading(true);
-    const items = combinedRows.map((item) => ({
-      product_id: item.product_id,
-      paper_qty: Number(paperQuantities[item.product_id] ?? 0),
-    }));
+    const items = usedShortcut
+      ? []
+      : combinedRows.map((item) => ({
+          product_id: item.product_id,
+          paper_qty: Number(paperQuantities[item.product_id] ?? 0),
+        }));
 
     const res = await submitOriginPaperComparisonAction({
       load_id: loadId,
-      paper_matched_100: !hasAnyDiff,
+      paper_matched_100: !usedShortcut && !hasAnyDiff,
       paper_items: items,
-      reason: hasAnyDiff
+      reason: usedShortcut
+        ? reason.trim() || "Ausência de papel registrada na liberação da coleta"
+        : hasAnyDiff
         ? reason.trim()
         : "Conferido na origem: bateu 100% com o papel do cliente",
       photo_url: photoPath,
@@ -216,7 +223,9 @@ export function OriginPaperReportPanel({
       setError(res.error);
     } else {
       setMessage(
-        hasAnyDiff
+        usedShortcut
+          ? "Coleta liberada sem papel (exceção registrada na auditoria)!"
+          : hasAnyDiff
           ? `Carga liberada para o Destino com ${res.divergencesCount ?? 0} diferença(s) registrada(s) em relação ao papel.`
           : "Coleta conferida com o papel (100% OK) e liberada para o Destino!"
       );
@@ -286,10 +295,16 @@ export function OriginPaperReportPanel({
                 <button
                   type="button"
                   onClick={handleCopyScannedShortcut}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#F5F5F4] hover:bg-[#EFEDEB] border border-[#D6D3D1] rounded text-[11px] font-semibold text-[#1C1917]"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 border rounded text-[11px] font-semibold ${
+                    usedShortcut
+                      ? "bg-[#F5F3FF] border-[#C4B5FD] text-[#5B21B6]"
+                      : "bg-[#F5F5F4] hover:bg-[#EFEDEB] border-[#D6D3D1] text-[#1C1917]"
+                  }`}
                 >
                   <Copy className="w-3.5 h-3.5 text-[#0D9488]" />
-                  Usar quantidades bipadas (atalho auditado)
+                  {usedShortcut
+                    ? "Modo sem papel ativo (clique para digitar papel)"
+                    : "Concluir sem papel (registrar ausência)"}
                 </button>
               )}
             </div>
@@ -332,8 +347,8 @@ export function OriginPaperReportPanel({
                             type="number"
                             min={0}
                             step={1}
-                            required
-                            disabled={hasExpectedList}
+                            required={!usedShortcut}
+                            disabled={hasExpectedList || usedShortcut}
                             placeholder="Qtd..."
                             value={rawVal}
                             onChange={(e) => {
@@ -884,8 +899,16 @@ export function LoadGovernancePanel({
 
   const handleEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoading(true);
     setError(null);
+    if (
+      status !== "draft" &&
+      status !== "origin_checking" &&
+      (!reason.trim() || reason.trim().length < 5)
+    ) {
+      setError("Informe o motivo da edição após liberação (mínimo 5 caracteres).");
+      return;
+    }
+    setLoading(true);
     const res = await editLoadMetadataAction(loadId, {
       load_code: editLoadCode,
       origin_name: editOrigin,
@@ -1034,6 +1057,7 @@ export function LoadGovernancePanel({
       {panelMode === "edit" && (
         <form
           onSubmit={handleEdit}
+          noValidate
           className="p-4 bg-[#FAFAF9] border border-[#E7E5E4] rounded-md space-y-3 text-xs"
         >
           <p className="font-bold text-[#1C1917]">

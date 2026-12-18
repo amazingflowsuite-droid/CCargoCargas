@@ -88,26 +88,35 @@ export default async function LoadScanPage({
 
   // Important: fetch ALL non-reverted scan_events for this load so Destination
   // automatically inherits Origin's scanned items & pallet locations!
-  const [{ data: expected }, { data: scans }, { data: clientProducts }] =
-    await Promise.all([
-      supabase
-        .from("load_expected_items")
-        .select("product_id, pallet_code, expected_qty, products(client_sku, name)")
-        .eq("load_id", id),
-      supabase
-        .from("scan_events")
-        .select(
-          "id, raw_barcode, product_id, stage, pallet_code, qty, scan_mode, status, products(client_sku, name)"
-        )
-        .eq("load_id", id)
-        .neq("status", "reverted")
-        .order("scanned_at", { ascending: true }),
-      supabase
-        .from("products")
-        .select("id, client_sku, name")
-        .eq("client_id", load.client_id)
-        .order("name"),
-    ]);
+  const [
+    { data: expected },
+    { data: scans },
+    { data: clientProducts },
+    { count: openDivCount },
+  ] = await Promise.all([
+    supabase
+      .from("load_expected_items")
+      .select("product_id, pallet_code, expected_qty, products(client_sku, name)")
+      .eq("load_id", id),
+    supabase
+      .from("scan_events")
+      .select(
+        "id, raw_barcode, product_id, stage, pallet_code, qty, scan_mode, status, products(client_sku, name)"
+      )
+      .eq("load_id", id)
+      .neq("status", "reverted")
+      .order("scanned_at", { ascending: true }),
+    supabase
+      .from("products")
+      .select("id, client_sku, name")
+      .eq("client_id", load.client_id)
+      .order("name"),
+    supabase
+      .from("divergences")
+      .select("id", { count: "exact", head: true })
+      .eq("load_id", id)
+      .eq("resolved", false),
+  ]);
 
   const expectedRecords: ExpectedItemRecord[] = (expected ?? []).map((item) => {
     const prod = Array.isArray(item.products) ? item.products[0] : item.products;
@@ -135,13 +144,16 @@ export default async function LoadScanPage({
   });
 
   const stageScans = (scans ?? []).filter(
-    (s) => s.stage === stage && s.status !== "reverted"
+    (s) => s.stage === stage && s.status === "matched"
   );
   const lastStageScan =
     stageScans.length > 0
       ? {
           id: stageScans[stageScans.length - 1].id as string,
           raw_barcode: stageScans[stageScans.length - 1].raw_barcode as string,
+          product_id:
+            (stageScans[stageScans.length - 1].product_id as string | null) ??
+            null,
         }
       : null;
 
@@ -219,6 +231,9 @@ export default async function LoadScanPage({
         existingPallets={existingPallets}
         catalogProducts={clientProducts ?? []}
         isSupervisor={isSupervisorRole(profile?.role)}
+        hasExistingDivergence={
+          loadStatus === "divergent" || (openDivCount ?? 0) > 0
+        }
         initialLastEvent={lastStageScan}
       />
     </div>

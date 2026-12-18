@@ -190,6 +190,14 @@ export async function createLoadAction(payload: {
       manifest_photo_url: payload.manifest_photo_url,
       status: initialStatus,
       created_by: operator.id,
+      no_paper_exception: Boolean(payload.no_paper_confirmed),
+      no_paper_authorized_by: payload.no_paper_confirmed ? operator.id : null,
+      no_paper_authorized_name: payload.no_paper_confirmed
+        ? operator.full_name
+        : null,
+      no_paper_reason: payload.no_paper_confirmed
+        ? payload.no_paper_reason?.trim() || null
+        : null,
     })
     .select("id")
     .single();
@@ -223,7 +231,11 @@ export async function createLoadAction(payload: {
     event_type: "load_created",
     description: `Carga ${loadCode} criada (${originName} → ${destinationName})${
       payload.confirm_duplicate ? " [exceção: número duplicado]" : ""
-    }${payload.no_paper_confirmed ? " [exceção: sem papel no momento]" : ""}`,
+    }${
+      payload.no_paper_confirmed
+        ? ` [exceção: sem papel no momento — autorizada por ${operator.full_name}]`
+        : ""
+    }`,
     reason:
       payload.duplicate_reason?.trim() ||
       payload.no_paper_reason?.trim() ||

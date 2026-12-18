@@ -2,6 +2,16 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import {
+  deriveLoadPresentation,
+  type LoadPresentation,
+} from "@/lib/load-state-machine";
+import {
+  reconcileLoad,
+  type ExpectedItemRecord,
+  type ScanEventRecord,
+} from "@/lib/reconciliation";
+import type { LoadStatus, ScanMode, ScanStage } from "@/lib/types";
+import {
   PackagePlus,
   ScanBarcode,
   Truck,
@@ -100,7 +110,7 @@ export default async function DashboardPage({
   let loadsQuery = supabase
     .from("loads")
     .select(
-      "id, client_id, load_code, origin_name, destination_name, vehicle_plate, status, created_at, dispatched_at, received_at, clients(name, code)"
+      "id, client_id, load_code, origin_name, destination_name, vehicle_plate, status, no_paper_exception, paper_shortcut_used, created_at, dispatched_at, received_at, clients(name, code)"
     )
     .order("created_at", { ascending: false })
     .limit(60);
@@ -111,32 +121,49 @@ export default async function DashboardPage({
   if (q) {
     loadsQuery = loadsQuery.ilike("load_code", `%${q}%`);
   }
-  if (statusFilter) {
+  if (statusFilter && statusFilter !== "divergent") {
     loadsQuery = loadsQuery.eq("status", statusFilter);
+  } else if (!statusFilter) {
+    loadsQuery = loadsQuery.neq("status", "cancelled");
   } else {
+    // statusFilter === "divergent": include non-cancelled loads so resolved-divergence loads also appear
     loadsQuery = loadsQuery.neq("status", "cancelled");
   }
   if (clientFilter && isSupervisor) {
     loadsQuery = loadsQuery.eq("client_id", clientFilter);
   }
 
-  const [{ data: loads }, { data: clients }, { data: openDivergences }] =
-    await Promise.all([
-      loadsQuery,
-      supabase
-        .from("clients")
-        .select("id, code, name")
-        .eq("active", true)
-        .order("name"),
-      supabase
-        .from("divergences")
-        .select(
-          "id, load_id, stage, divergence_type, diff_qty, reason, triage_status, created_at, loads(load_code, clients(code, name)), products(client_sku, name), reporter:profiles!divergences_reported_by_fkey(full_name)"
-        )
-        .eq("resolved", false)
-        .order("created_at", { ascending: true })
-        .limit(30),
-    ]);
+  const [
+    { data: loads },
+    { data: clients },
+    { data: openDivergences },
+    { data: openSupervisorCalls },
+  ] = await Promise.all([
+    loadsQuery,
+    supabase
+      .from("clients")
+      .select("id, code, name")
+      .eq("active", true)
+      .order("name"),
+    supabase
+      .from("divergences")
+      .select(
+        "id, load_id, stage, divergence_type, diff_qty, reason, triage_status, created_at, loads(load_code, clients(code, name)), products(client_sku, name), reporter:profiles!divergences_reported_by_fkey(full_name)"
+      )
+      .eq("resolved", false)
+      .order("created_at", { ascending: true })
+      .limit(30),
+    isSupervisor
+      ? supabase
+          .from("supervisor_calls")
+          .select(
+            "id, load_id, stage, raw_barcode, called_by_name, created_at, loads(load_code, clients(code, name))"
+          )
+          .eq("resolved", false)
+          .order("created_at", { ascending: true })
+          .limit(20)
+      : Promise.resolve({ data: [] }),
+  ]);
 
   const loadList = loads ?? [];
   const loadIds = loadList.map((l) => l.id);
@@ -152,26 +179,53 @@ export default async function DashboardPage({
     });
   }
 
+  const presentationMap = new Map<string, LoadPresentation>();
+  const divCountsByLoad = new Map<string, { open: number; resolved: number }>();
+
   if (loadIds.length > 0) {
-    const [{ data: expRows }, { data: scanRows }] = await Promise.all([
-      supabase
-        .from("load_expected_items")
-        .select("load_id, product_id, pallet_code, expected_qty")
-        .in("load_id", loadIds),
-      supabase
-        .from("scan_events")
-        .select("load_id, product_id, stage, pallet_code, qty")
-        .in("load_id", loadIds)
-        .neq("status", "reverted"),
-    ]);
+    const [{ data: expRows }, { data: scanRows }, { data: allDivRows }] =
+      await Promise.all([
+        supabase
+          .from("load_expected_items")
+          .select("load_id, product_id, pallet_code, expected_qty")
+          .in("load_id", loadIds),
+        supabase
+          .from("scan_events")
+          .select("load_id, product_id, stage, pallet_code, qty, scan_mode, status")
+          .in("load_id", loadIds)
+          .eq("status", "matched"),
+        supabase
+          .from("divergences")
+          .select("load_id, resolved")
+          .in("load_id", loadIds),
+      ]);
 
     const productsPerLoad = new Map<string, Set<string>>();
     const palletsPerLoad = new Map<string, Set<string>>();
+    const expByLoad = new Map<string, ExpectedItemRecord[]>();
+    const scansByLoad = new Map<string, ScanEventRecord[]>();
+
+    for (const d of allDivRows ?? []) {
+      const cur = divCountsByLoad.get(d.load_id) ?? { open: 0, resolved: 0 };
+      if (d.resolved) cur.resolved += 1;
+      else cur.open += 1;
+      divCountsByLoad.set(d.load_id, cur);
+    }
 
     for (const e of expRows ?? []) {
       const m = metricsMap.get(e.load_id);
       if (!m) continue;
       m.expectedBoxes += e.expected_qty;
+
+      const list = expByLoad.get(e.load_id) ?? [];
+      list.push({
+        product_id: e.product_id,
+        client_sku: "",
+        product_name: "",
+        pallet_code: e.pallet_code,
+        expected_qty: e.expected_qty,
+      });
+      expByLoad.set(e.load_id, list);
 
       const pSet = productsPerLoad.get(e.load_id) ?? new Set<string>();
       pSet.add(e.product_id);
@@ -190,6 +244,17 @@ export default async function DashboardPage({
       if (s.stage === "origin") m.originBoxes += s.qty;
       else m.destBoxes += s.qty;
 
+      const list = scansByLoad.get(s.load_id) ?? [];
+      list.push({
+        product_id: s.product_id,
+        stage: s.stage as ScanStage,
+        pallet_code: s.pallet_code,
+        qty: s.qty,
+        scan_mode: (s.scan_mode as ScanMode) ?? "box",
+        status: s.status,
+      });
+      scansByLoad.set(s.load_id, list);
+
       if (s.product_id) {
         const pSet = productsPerLoad.get(s.load_id) ?? new Set<string>();
         pSet.add(s.product_id);
@@ -203,10 +268,29 @@ export default async function DashboardPage({
       }
     }
 
-    for (const id of loadIds) {
-      const m = metricsMap.get(id)!;
-      m.productCount = productsPerLoad.get(id)?.size ?? 0;
-      m.palletCount = palletsPerLoad.get(id)?.size ?? 0;
+    for (const l of loadList) {
+      const m = metricsMap.get(l.id)!;
+      m.productCount = productsPerLoad.get(l.id)?.size ?? 0;
+      m.palletCount = palletsPerLoad.get(l.id)?.size ?? 0;
+
+      const rec = reconcileLoad(
+        expByLoad.get(l.id) ?? [],
+        scansByLoad.get(l.id) ?? []
+      );
+      const dc = divCountsByLoad.get(l.id) ?? { open: 0, resolved: 0 };
+      presentationMap.set(
+        l.id,
+        deriveLoadPresentation({
+          status: l.status as LoadStatus,
+          hasExpectedList: rec.hasExpectedList,
+          originDivergencesCount: rec.originDivergences.length,
+          destinationDivergencesCount: rec.destinationDivergences.length,
+          openDivergencesCount: dc.open,
+          resolvedDivergencesCount: dc.resolved,
+          noPaperException: Boolean(l.no_paper_exception),
+          paperShortcutUsed: Boolean(l.paper_shortcut_used),
+        })
+      );
     }
   }
 
@@ -219,18 +303,33 @@ export default async function DashboardPage({
   const destinationLoads = loadList.filter(
     (l) => l.status === "in_transit" || l.status === "dest_checking"
   );
-  // 3.1 (v3): Never show a load with open divergence as completed/OK
-  const divergentLoads = loadList.filter(
-    (l) =>
+  // 3.1 (v4): Divergent filter includes both open divergences and resolved-divergence loads
+  const divergentLoads = loadList.filter((l) => {
+    const p = presentationMap.get(l.id);
+    if (statusFilter === "divergent") {
+      return (
+        l.status === "divergent" ||
+        openDivLoadIds.has(l.id) ||
+        p?.kind === "divergent" ||
+        p?.kind === "resolved_with_divergence"
+      );
+    }
+    return (
       (l.status === "divergent" && openDivLoadIds.has(l.id)) ||
       (l.status === "completed" && openDivLoadIds.has(l.id))
-  );
+    );
+  });
   const completedLoads = loadList.filter(
     (l) => l.status === "completed" && !openDivLoadIds.has(l.id)
   );
   const cancelledLoads = loadList.filter((l) => l.status === "cancelled");
 
   const activeDivergences = isSupervisor ? openDivergences ?? [] : [];
+  const activeSupervisorCalls = isSupervisor ? openSupervisorCalls ?? [] : [];
+  const showActiveStages =
+    statusFilter !== "completed" &&
+    statusFilter !== "divergent" &&
+    statusFilter !== "cancelled";
 
   // US-V2-08 (Seção 8.1): Tela simplificada para Operador da Origem
   if (isOriginOp) {
@@ -393,6 +492,58 @@ export default async function DashboardPage({
         </Link>
       </div>
 
+      {/* CHAMADOS DE SUPERVISOR NA BIPAGEM (3.2 v4) */}
+      {activeSupervisorCalls.length > 0 && (
+        <section className="bg-[#FFFBEB] border-2 border-[#F59E0B] rounded-lg p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 text-[#92400E] font-bold text-sm">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <h2>Chamados de Supervisor ({activeSupervisorCalls.length})</h2>
+            </div>
+            <span className="text-[11px] font-semibold text-[#B45309]">
+              Caixa desconhecida ou fora da carga aguardando conferência
+            </span>
+          </div>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {activeSupervisorCalls.map((call) => {
+              const loadObj = Array.isArray(call.loads)
+                ? call.loads[0]
+                : call.loads;
+              const clientObj = loadObj
+                ? Array.isArray(loadObj.clients)
+                  ? loadObj.clients[0]
+                  : loadObj.clients
+                : null;
+              const age = formatAgeLabel(call.created_at);
+              return (
+                <Link
+                  key={call.id}
+                  href={`/loads/${call.load_id}`}
+                  className="bg-white border border-[#FCD34D] hover:border-[#D97706] rounded-md p-3 space-y-1.5 transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-bold text-[#92400E]">
+                      {clientObj?.code ? `[${clientObj.code}] ` : ""}
+                      {loadObj?.load_code ?? "Carga"}
+                    </span>
+                    <span className="text-[10px] font-bold text-[#B45309]">
+                      {age.label}
+                    </span>
+                  </div>
+                  <p className="text-xs font-mono font-semibold text-[#1C1917] break-all">
+                    Código: {call.raw_barcode}
+                  </p>
+                  <p className="text-[11px] text-[#57534E]">
+                    {call.stage === "origin" ? "Coleta" : "Descarga"} • Chamado por{" "}
+                    {call.called_by_name}
+                  </p>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* FILA PRIORITÁRIA DE TRATATIVA DE DIVERGÊNCIAS (3.5) */}
       {activeDivergences.length > 0 && (
         <section className="bg-[#FEF2F2] border-2 border-[#FCA5A5] rounded-lg p-4 sm:p-5 space-y-3">
@@ -447,11 +598,14 @@ export default async function DashboardPage({
                       {age.label}
                     </span>
                   </div>
-                  <p className="text-xs font-semibold text-[#1C1917] truncate">
+                  <p
+                    title={`[${prod?.client_sku ?? "-"}] ${prod?.name ?? "Item"}`}
+                    className="text-xs font-semibold text-[#1C1917] break-words"
+                  >
                     [{prod?.client_sku ?? "-"}] {prod?.name ?? "Item"} (
                     {d.diff_qty > 0 ? `+${d.diff_qty}` : d.diff_qty} cx)
                   </p>
-                  <p className="text-[11px] text-[#57534E] truncate">
+                  <p className="text-[11px] text-[#57534E] break-words">
                     {d.stage === "origin" ? "Coleta" : "Descarga"} • Por{" "}
                     {reporter?.full_name ?? "Operador"} •{" "}
                     <span className="font-semibold">
@@ -525,6 +679,7 @@ export default async function DashboardPage({
       </form>
 
       {/* 2 GRANDES BLOCOS GUIADOS DA JORNADA OPERACIONAL */}
+      {showActiveStages && (
       <div className="grid lg:grid-cols-2 gap-6 items-start">
         {/* BLOCO 1: NA ORIGEM */}
         <section className="bg-white border border-[#E7E5E4] rounded-lg p-5 sm:p-6 shadow-subtle space-y-5">
@@ -772,102 +927,138 @@ export default async function DashboardPage({
           </div>
         </section>
       </div>
+      )}
 
       {/* BLOCO 3: CARGAS COM DIVERGÊNCIA */}
-      {divergentLoads.length > 0 && (
+      {(divergentLoads.length > 0 || statusFilter === "divergent") && (
         <section className="bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-5 space-y-3">
           <div className="flex items-center gap-2 text-[#B91C1C] font-bold text-sm">
             <AlertTriangle className="w-4 h-4" />
             <h2>Cargas com Divergência Registrada ({divergentLoads.length})</h2>
           </div>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {divergentLoads.map((load) => {
-              const clientInfo = Array.isArray(load.clients)
-                ? load.clients[0]
-                : load.clients;
-              return (
-                <Link
-                  key={load.id}
-                  href={`/loads/${load.id}`}
-                  className="bg-white border border-[#FCA5A5] hover:border-[#DC2626] rounded-md p-3.5 flex items-center justify-between gap-2 transition-colors"
-                >
-                  <div>
-                    <span className="font-mono text-xs font-bold text-[#991B1B]">
-                      {clientInfo?.code ? `[${clientInfo.code}] ` : ""}
-                      {load.load_code}
+          {divergentLoads.length === 0 ? (
+            <p className="text-xs text-[#78716C]">
+              Nenhuma carga com divergência encontrada para este filtro.
+            </p>
+          ) : (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {divergentLoads.map((load) => {
+                const clientInfo = Array.isArray(load.clients)
+                  ? load.clients[0]
+                  : load.clients;
+                const pres = presentationMap.get(load.id);
+                return (
+                  <Link
+                    key={load.id}
+                    href={`/loads/${load.id}`}
+                    className="bg-white border border-[#FCA5A5] hover:border-[#DC2626] rounded-md p-3.5 flex items-center justify-between gap-2 transition-colors"
+                  >
+                    <div>
+                      <span className="font-mono text-xs font-bold text-[#991B1B]">
+                        {clientInfo?.code ? `[${clientInfo.code}] ` : ""}
+                        {load.load_code}
+                      </span>
+                      <p className="text-[11px] text-[#57534E] mt-0.5">
+                        {load.origin_name} → {load.destination_name}
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 text-[11px] font-semibold rounded-sm border shrink-0 ${
+                        pres?.badgeClass ??
+                        "bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]"
+                      }`}
+                    >
+                      {pres?.shortLabel ?? "Analisar"}
                     </span>
-                    <p className="text-[11px] text-[#57534E] mt-0.5">
-                      {load.origin_name} → {load.destination_name}
-                    </p>
-                  </div>
-                  <span className="text-xs font-semibold text-[#B91C1C] underline">
-                    Analisar
-                  </span>
-                </Link>
-              );
-            })}
-          </div>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 
       {/* BLOCO 4: HISTÓRICO RECENTE DE CARGAS CONCLUÍDAS */}
-      {completedLoads.length > 0 && (
+      {(completedLoads.length > 0 || statusFilter === "completed") && (
         <section className="space-y-3">
           <h2 className="text-xs font-bold uppercase tracking-wider text-[#57534E] flex items-center gap-1.5">
             <CheckCircle2 className="w-4 h-4 text-[#059669]" />
-            Últimas Cargas Concluídas ({completedLoads.length})
+            {statusFilter === "completed"
+              ? `Cargas Concluídas (${completedLoads.length})`
+              : `Últimas Cargas Concluídas (${completedLoads.length})`}
           </h2>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {completedLoads.slice(0, 9).map((load) => {
-              const clientInfo = Array.isArray(load.clients)
-                ? load.clients[0]
-                : load.clients;
-              const m = metricsMap.get(load.id)!;
-              return (
-                <Link
-                  key={load.id}
-                  href={`/loads/${load.id}`}
-                  className="bg-white border border-[#E7E5E4] hover:border-[#78716C] rounded-md p-3.5 flex items-center justify-between gap-2 shadow-subtle transition-colors"
-                >
-                  <div>
-                    <span className="font-mono text-xs font-bold text-[#1C1917]">
-                      {clientInfo?.code ? `[${clientInfo.code}] ` : ""}
-                      {load.load_code}
+          {completedLoads.length === 0 ? (
+            <div className="bg-white border border-dashed border-[#D6D3D1] rounded-md p-5 text-center text-xs text-[#78716C]">
+              Nenhuma carga concluída encontrada para este filtro.
+            </div>
+          ) : (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {(statusFilter === "completed"
+                ? completedLoads
+                : completedLoads.slice(0, 9)
+              ).map((load) => {
+                const clientInfo = Array.isArray(load.clients)
+                  ? load.clients[0]
+                  : load.clients;
+                const m = metricsMap.get(load.id)!;
+                const pres = presentationMap.get(load.id);
+                return (
+                  <Link
+                    key={load.id}
+                    href={`/loads/${load.id}`}
+                    className="bg-white border border-[#E7E5E4] hover:border-[#78716C] rounded-md p-3.5 flex items-center justify-between gap-2 shadow-subtle transition-colors"
+                  >
+                    <div>
+                      <span className="font-mono text-xs font-bold text-[#1C1917]">
+                        {clientInfo?.code ? `[${clientInfo.code}] ` : ""}
+                        {load.load_code}
+                      </span>
+                      <p className="text-[11px] text-[#57534E] mt-0.5">
+                        {m.destBoxes} cx conferidas • {load.destination_name}
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 text-[11px] font-semibold rounded-sm border shrink-0 ${
+                        pres?.badgeClass ??
+                        "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]"
+                      }`}
+                    >
+                      {pres?.shortLabel ?? "Concluída"}
                     </span>
-                    <p className="text-[11px] text-[#57534E] mt-0.5">
-                      {m.destBoxes} cx conferidas • {load.destination_name}
-                    </p>
-                  </div>
-                  <span className="px-2 py-0.5 text-[11px] font-semibold rounded-sm bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]">
-                    OK ✓
-                  </span>
-                </Link>
-              );
-            })}
-          </div>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 
       {/* BLOCO 5: CARGAS CANCELADAS (VISÍVEL AO FILTRAR) */}
-      {cancelledLoads.length > 0 && (
+      {(cancelledLoads.length > 0 || statusFilter === "cancelled") && (
         <section className="space-y-3">
           <h2 className="text-xs font-bold uppercase tracking-wider text-[#78716C]">
             Cargas Canceladas ({cancelledLoads.length})
           </h2>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {cancelledLoads.map((load) => (
-              <Link
-                key={load.id}
-                href={`/loads/${load.id}`}
-                className="bg-[#FAFAF9] border border-[#D6D3D1] rounded-md p-3.5 flex items-center justify-between gap-2"
-              >
-                <span className="font-mono text-xs font-bold text-[#78716C] line-through">
-                  {load.load_code}
-                </span>
-                <span className="text-[11px] text-[#78716C]">Cancelada</span>
-              </Link>
-            ))}
-          </div>
+          {cancelledLoads.length === 0 ? (
+            <div className="bg-white border border-dashed border-[#D6D3D1] rounded-md p-5 text-center text-xs text-[#78716C]">
+              Nenhuma carga cancelada encontrada para este filtro.
+            </div>
+          ) : (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {cancelledLoads.map((load) => (
+                <Link
+                  key={load.id}
+                  href={`/loads/${load.id}`}
+                  className="bg-[#FAFAF9] border border-[#D6D3D1] rounded-md p-3.5 flex items-center justify-between gap-2"
+                >
+                  <span className="font-mono text-xs font-bold text-[#78716C] line-through">
+                    {load.load_code}
+                  </span>
+                  <span className="text-[11px] text-[#78716C]">Cancelada</span>
+                </Link>
+              ))}
+            </div>
+          )}
         </section>
       )}
     </div>

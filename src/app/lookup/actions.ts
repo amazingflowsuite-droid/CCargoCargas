@@ -40,7 +40,8 @@ export async function lookupBoxForSeparationAction(
     .select(
       "barcode, product_id, client_id, products(id, client_sku, name), clients(code, name)"
     )
-    .eq("barcode", barcode);
+    .eq("barcode", barcode)
+    .eq("pending_approval", false);
 
   if (clientId) {
     bcQuery = bcQuery.eq("client_id", clientId);

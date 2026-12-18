@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  BARCODE_TYPE_LABELS,
   canCancelLoad,
   canEditLoadMetadata,
   canFinalizeDestination,
@@ -8,6 +9,9 @@ import {
   canReopenLoad,
   canScanStage,
   computeFinalLoadStatus,
+  deriveLoadPresentation,
+  ROLE_LABELS,
+  STAGE_LABELS,
   TRIAGE_STATUS_LABELS,
 } from "./load-state-machine.ts";
 import {
@@ -18,7 +22,7 @@ import {
   validatePositiveIntegerQty,
   validateVehiclePlate,
 } from "./validations.ts";
-import { reconcileLoad } from "./reconciliation.ts";
+import { buildStageScanSummary, reconcileLoad } from "./reconciliation.ts";
 
 describe("Load state machine (3.1)", () => {
   it("blocks destination scanning before origin is released", () => {
@@ -251,5 +255,122 @@ describe("Honest final load status & PT-BR triage (3.1 & 4 v3)", () => {
     assert.equal(TRIAGE_STATUS_LABELS.open, "Aberta");
     assert.equal(TRIAGE_STATUS_LABELS.in_progress, "Em tratativa");
     assert.equal(TRIAGE_STATUS_LABELS.resolved, "Resolvida");
+    assert.equal(ROLE_LABELS.conferente_origem, "Conferente de Origem");
+    assert.equal(ROLE_LABELS.admin, "Administrador");
+    assert.equal(BARCODE_TYPE_LABELS.other, "Outro");
+    assert.equal(STAGE_LABELS.origin, "Origem");
+    assert.equal(STAGE_LABELS.destination, "Destino");
+  });
+});
+
+describe("Checklist v4 regressions (3.1, 3.2, 3.3)", () => {
+  it("never shows 100% OK for origin shortage, transport shortage, excess (even after resolution), or no-paper", () => {
+    const cases = [
+      {
+        name: "falta coleta (10/9/9) resolvida",
+        input: {
+          status: "completed" as const,
+          hasExpectedList: true,
+          originDivergencesCount: 1,
+          destinationDivergencesCount: 0,
+          openDivergencesCount: 0,
+          resolvedDivergencesCount: 1,
+        },
+        expectedLabel: "Concluída com divergência resolvida",
+      },
+      {
+        name: "falta transporte (10/10/9) resolvida",
+        input: {
+          status: "completed" as const,
+          hasExpectedList: true,
+          originDivergencesCount: 0,
+          destinationDivergencesCount: 1,
+          openDivergencesCount: 0,
+          resolvedDivergencesCount: 1,
+        },
+        expectedLabel: "Concluída com divergência resolvida",
+      },
+      {
+        name: "sobra (10/11/11) resolvida",
+        input: {
+          status: "completed" as const,
+          hasExpectedList: true,
+          originDivergencesCount: 1,
+          destinationDivergencesCount: 0,
+          openDivergencesCount: 0,
+          resolvedDivergencesCount: 1,
+        },
+        expectedLabel: "Concluída com divergência resolvida",
+      },
+      {
+        name: "sem papel (exceção)",
+        input: {
+          status: "completed" as const,
+          hasExpectedList: false,
+          originDivergencesCount: 0,
+          destinationDivergencesCount: 0,
+          openDivergencesCount: 0,
+          resolvedDivergencesCount: 0,
+          noPaperException: true,
+          paperShortcutUsed: true,
+        },
+        expectedLabel: "Concluída sem papel (exceção)",
+      },
+    ];
+
+    for (const c of cases) {
+      const pres = deriveLoadPresentation(c.input);
+      assert.equal(pres.label, c.expectedLabel, c.name);
+      assert.equal(pres.label.includes("100% OK"), false, c.name);
+      assert.equal(pres.shortLabel.includes("OK ✓"), false, c.name);
+    }
+
+    const happy = deriveLoadPresentation({
+      status: "completed",
+      hasExpectedList: true,
+      originDivergencesCount: 0,
+      destinationDivergencesCount: 0,
+      openDivergencesCount: 0,
+      resolvedDivergencesCount: 0,
+    });
+    assert.equal(happy.label, "Concluída (100% OK)");
+    assert.equal(happy.shortLabel, "OK ✓");
+  });
+
+  it("does not count unexpected (known box outside load) or unknown_barcode before supervisor/operator decision", () => {
+    const expected = [
+      {
+        product_id: "p1",
+        client_sku: "SKU-1",
+        product_name: "Paçoquinha",
+        pallet_code: "P-01",
+        expected_qty: 10,
+      },
+    ];
+    const scans = [
+      {
+        product_id: "p2",
+        client_sku: "SKU-OUT",
+        product_name: "Fora da Carga",
+        stage: "destination" as const,
+        pallet_code: null,
+        qty: 1,
+        status: "unexpected",
+      },
+      {
+        product_id: null,
+        stage: "destination" as const,
+        pallet_code: null,
+        qty: 1,
+        status: "unknown_barcode",
+      },
+    ];
+
+    const summary = buildStageScanSummary(expected, scans, "destination");
+    assert.equal(summary.length, 1);
+    assert.equal(summary[0].scanned_qty, 0);
+
+    const rec = reconcileLoad(expected, scans);
+    assert.equal(rec.totalDestinationBoxes, 0);
   });
 });

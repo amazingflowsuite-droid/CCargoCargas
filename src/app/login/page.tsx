@@ -34,7 +34,11 @@ function LoginFormContent() {
       ? "reset"
       : "login";
 
-  const redirectTo = searchParams.get("redirectTo") || "/dashboard";
+  const rawRedirectTo = searchParams.get("redirectTo");
+  const redirectTo =
+    rawRedirectTo && rawRedirectTo.startsWith("/") && !rawRedirectTo.startsWith("//")
+      ? rawRedirectTo
+      : "/dashboard";
 
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [email, setEmail] = useState("");
@@ -223,8 +227,8 @@ function LoginFormContent() {
         <div className="text-center space-y-2 flex flex-col items-center">
           <Link
             href={
-              redirectTo && redirectTo !== "/dashboard"
-                ? `/login?redirectTo=${encodeURIComponent(redirectTo)}`
+              rawRedirectTo
+                ? `/login?redirectTo=${encodeURIComponent(rawRedirectTo)}`
                 : "/login"
             }
           >

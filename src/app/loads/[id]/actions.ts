@@ -96,7 +96,7 @@ export async function submitOriginPaperComparisonAction(payload: {
 
   const { data: load } = await supabase
     .from("loads")
-    .select("id, status, load_code")
+    .select("id, status, load_code, no_paper_exception, no_paper_authorized_by, no_paper_authorized_name, no_paper_reason")
     .eq("id", payload.load_id)
     .maybeSingle();
 
@@ -116,10 +116,14 @@ export async function submitOriginPaperComparisonAction(payload: {
     return { error: stateCheck.reason ?? "Transição não permitida." };
   }
 
-  for (const item of payload.paper_items) {
-    const qtyCheck = validateNonNegativeIntegerQty(item.paper_qty);
-    if (!qtyCheck.valid) {
-      return { error: `Quantidade no papel inválida: ${qtyCheck.error}` };
+  const isNoPaperRelease = Boolean(payload.used_shortcut);
+
+  if (!isNoPaperRelease) {
+    for (const item of payload.paper_items) {
+      const qtyCheck = validateNonNegativeIntegerQty(item.paper_qty);
+      if (!qtyCheck.valid) {
+        return { error: `Quantidade no papel inválida: ${qtyCheck.error}` };
+      }
     }
   }
 
@@ -130,18 +134,21 @@ export async function submitOriginPaperComparisonAction(payload: {
       .eq("id", payload.load_id);
   }
 
-  const validPaperItems = payload.paper_items.filter(
-    (i) => Boolean(i.product_id) && i.paper_qty >= 0
-  );
+  const validPaperItems = isNoPaperRelease
+    ? []
+    : payload.paper_items.filter(
+        (i) => Boolean(i.product_id) && i.paper_qty >= 0
+      );
 
   // US-V2-01: Expected quantities (paper/manifest) are IMMUTABLE once registered.
   // Never delete or overwrite existing load_expected_items during origin release.
+  // 3.1 (v4): Never fabricate paper quantities when releasing without paper.
   const { count: existingExpectedCount } = await supabase
     .from("load_expected_items")
     .select("id", { count: "exact", head: true })
     .eq("load_id", payload.load_id);
 
-  if ((existingExpectedCount ?? 0) === 0 && validPaperItems.length > 0) {
+  if (!isNoPaperRelease && (existingExpectedCount ?? 0) === 0 && validPaperItems.length > 0) {
     const rowsToInsert = validPaperItems
       .filter((i) => i.paper_qty > 0)
       .map((item) => ({
@@ -163,10 +170,14 @@ export async function submitOriginPaperComparisonAction(payload: {
   }
 
   const reconciliation = await loadReconciliationInputs(payload.load_id);
-  if (!reconciliation.hasExpectedList && reconciliation.totalOriginBoxes > 0) {
+  if (
+    !isNoPaperRelease &&
+    !reconciliation.hasExpectedList &&
+    reconciliation.totalOriginBoxes > 0
+  ) {
     return {
       error:
-        "Informe a quantidade esperada do papel/nota antes de liberar a carga.",
+        "Informe a quantidade esperada do papel/nota (ou escolha 'Concluir sem papel') antes de liberar a carga.",
     };
   }
   const hasOriginDiffs =
@@ -214,15 +225,31 @@ export async function submitOriginPaperComparisonAction(payload: {
   }
 
   const now = new Date().toISOString();
+  const isNoPaperLoad = Boolean(isNoPaperRelease || load.no_paper_exception);
   const { error } = await supabase
     .from("loads")
     .update({
       status: "in_transit",
       dispatched_at: now,
-      paper_checked_at: now,
-      paper_checked_by: operator.id,
-      paper_shortcut_used: Boolean(payload.used_shortcut),
-      origin_notes: payload.reason.trim() || null,
+      paper_checked_at: isNoPaperLoad ? null : now,
+      paper_checked_by: isNoPaperLoad ? null : operator.id,
+      paper_shortcut_used: isNoPaperRelease,
+      no_paper_exception: isNoPaperLoad,
+      no_paper_authorized_by:
+        load.no_paper_authorized_by ?? (isNoPaperLoad ? operator.id : null),
+      no_paper_authorized_name:
+        load.no_paper_authorized_name ??
+        (isNoPaperLoad ? operator.full_name : null),
+      no_paper_reason:
+        load.no_paper_reason ??
+        (isNoPaperLoad
+          ? payload.reason.trim() || "Ausência de papel registrada na liberação"
+          : null),
+      origin_notes: isNoPaperLoad
+        ? payload.reason.trim() ||
+          load.no_paper_reason ||
+          "Coleta liberada sem papel (exceção)"
+        : payload.reason.trim() || null,
     })
     .eq("id", payload.load_id);
 
@@ -236,21 +263,24 @@ export async function submitOriginPaperComparisonAction(payload: {
     actor_name: operator.full_name,
     event_type: hasOriginDiffs
       ? "origin_divergence"
-      : payload.used_shortcut
+      : isNoPaperLoad
       ? "paper_shortcut_used"
       : "origin_released",
     description: hasOriginDiffs
       ? `Carga liberada na Origem com ${reconciliation.originDivergences.length} divergência(s) contra o papel`
-      : payload.used_shortcut
-      ? "Carga liberada na Origem usando atalho explícito 'Copiar quantidades bipadas'"
+      : isNoPaperLoad
+      ? `Carga liberada na Origem sem papel (exceção autorizada por ${
+          load.no_paper_authorized_name ?? operator.full_name
+        })`
       : "Carga conferida com papel (100% OK) e liberada para o Destino",
     reason:
       payload.empty_reason?.trim() ||
-      (hasOriginDiffs ? payload.reason.trim() : null),
+      (hasOriginDiffs || isNoPaperLoad ? payload.reason.trim() || load.no_paper_reason : null),
     metadata: {
       total_origin_boxes: reconciliation.totalOriginBoxes,
       divergences_count: reconciliation.originDivergences.length,
-      used_shortcut: Boolean(payload.used_shortcut),
+      used_shortcut: isNoPaperRelease,
+      no_paper_exception: isNoPaperLoad,
       allow_empty_confirmed: Boolean(payload.allow_empty_confirmed),
     },
   });
@@ -277,7 +307,7 @@ export async function finalizeReceivingAction(
 
   const { data: load } = await supabase
     .from("loads")
-    .select("id, status")
+    .select("id, status, no_paper_exception, paper_shortcut_used")
     .eq("id", loadId)
     .maybeSingle();
 
@@ -356,6 +386,12 @@ export async function finalizeReceivingAction(
     return { error: loadErr.message };
   }
 
+  const isNoPaper = Boolean(
+    load.no_paper_exception ||
+      load.paper_shortcut_used ||
+      !reconciliation.hasExpectedList
+  );
+
   await recordLoadAudit(supabase, {
     load_id: loadId,
     actor_id: operator.id,
@@ -367,6 +403,8 @@ export async function finalizeReceivingAction(
             reconciliation.destinationDivergences.length +
             reconciliation.originDivergences.length
           } ocorrência(s))`
+        : isNoPaper
+        ? "Descarga concluída sem papel (exceção)"
         : "Descarga concluída 100% OK no Destino",
     reason: reason.trim() || options?.empty_reason?.trim() || null,
     metadata: {
@@ -395,7 +433,7 @@ export async function reopenLoadAction(
 
   const { data: load } = await supabase
     .from("loads")
-    .select("id, status")
+    .select("id, status, no_paper_exception, paper_shortcut_used")
     .eq("id", loadId)
     .maybeSingle();
 
@@ -715,6 +753,16 @@ export async function updateDivergenceTriageAction(
         .update({ status: "completed" })
         .eq("id", loadId)
         .eq("status", "divergent");
+
+      await recordLoadAudit(supabase, {
+        load_id: loadId,
+        actor_id: operator.id,
+        actor_name: operator.full_name,
+        event_type: "divergence_all_resolved",
+        description:
+          "Divergências resolvidas com parecer — status final: Concluída com divergência resolvida",
+        reason: resolutionNote.trim() || null,
+      });
     }
   }
 
